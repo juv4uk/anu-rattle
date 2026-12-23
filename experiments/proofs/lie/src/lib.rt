@@ -1,0 +1,8 @@
+//! A false contract: the build must reject it.
+
+#[total]
+pub fn max(x: u8, y: u8) -> u8
+    ensures { result ≡ x }
+{
+    if x < y { y } else { x }
+}

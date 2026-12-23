@@ -1,0 +1,11 @@
+// Based on tests/programs/separate/a. Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A contract that is true: the result is the larger argument.
+
+#[total]
+pub fn max(x: u8, y: u8) -> u8
+    ensures { result ≡ specs.larger x y }
+{
+    if x < y { y } else { x }
+}

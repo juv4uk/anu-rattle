@@ -1,0 +1,9 @@
+//! The precondition rules out overflow of `x + 10`.
+
+#[total]
+pub fn add_ten(x: u8) -> u8
+    requires { x < 246 }
+    ensures { result ≡ x + 10 }
+{
+    x + 10
+}

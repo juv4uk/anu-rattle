@@ -1,0 +1,39 @@
+# Proves the small crates in experiments/proofs. Kept outside rattle/ so that it
+# doesn't start the bootstrap workflow.
+name: Rattle experiments
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/rattle-experiments.yml"
+      - "experiments/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Make room on the runner
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - name: Prove each crate
+        run: |
+          cp -r experiments/proofs rattle/experiments
+          cd rattle
+          status=0
+          echo "| crate | expected | result | seconds |" > ../result.md
+          echo "|---|---|---|---|" >> ../result.md
+          for pair in maxproof:proved addten:proved lie:rejected; do
+            name=${pair%:*}; expected=${pair#*:}; start=$SECONDS
+            if bazel build //experiments/$name:$name > ../$name.log 2>&1; then got=proved; else got=rejected; fi
+            echo "| $name | $expected | $got | $((SECONDS-start)) |" >> ../result.md
+            echo "::group::$name"; tail -n 60 ../$name.log; echo "::endgroup::"
+            [ "$got" = "$expected" ] || status=1
+          done
+          cat ../result.md; cat ../result.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
