@@ -29,6 +29,14 @@ jobs:
           gh run download 51244830539 -n rattle-c735baaf8030a3118e87fad207e5935c9be24013 -D rattle/build
           echo "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  rattle/build/rattle" | sha256sum -c
           chmod +x rattle/build/rattle
+      - name: Restore checked proofs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/rattle-disk
+            ~/.cache/rattle-repos
+          key: rattle-proofs-${{ github.run_id }}
+          restore-keys: rattle-proofs-
       - name: Prove each crate
         run: |
           cp -r experiments/proofs rattle/experiments
@@ -38,11 +46,12 @@ jobs:
           echo "|---|---|---|---|" >> ../result.md
           for pair in maxproof:proved addten:proved lie:rejected; do
             name=${pair%:*}; expected=${pair#*:}; start=$SECONDS
-            if bazel build //experiments/$name:$name > ../$name.log 2>&1; then got=proved; else got=rejected; fi
+            if bazel build --disk_cache=$HOME/.cache/rattle-disk --repository_cache=$HOME/.cache/rattle-repos //experiments/$name:$name > ../$name.log 2>&1; then got=proved; else got=rejected; fi
             if grep -qE 'missing input file|no such (target|package)|Error in ' ../$name.log; then got=build-error; fi
             echo "| $name | $expected | $got | $((SECONDS-start)) |" >> ../result.md
             echo "::group::$name"; tail -n 60 ../$name.log; echo "::endgroup::"
             [ "$got" = "$expected" ] || status=1
           done
           cat ../result.md; cat ../result.md >> "$GITHUB_STEP_SUMMARY"
+          du -sh ~/.cache/rattle-disk ~/.cache/rattle-repos || true
           exit $status
