@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+# Linux x86-64 bootstrap, split before stage 2 to fit standard hosted runners.
+name: Rattle bootstrap
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/rattle-bootstrap.yml"
+      - ".github/scripts/bootstrap_half.py"
+      - "rattle/**"
+      - "antt/**"
+      - "x86-model/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  JOBS: "4"
+  JOB_MEMORY: "2"
+
+jobs:
+  first:
+    name: Stages 0–1 (AnTT and bootstrap compiler)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make room on the runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      - name: Install the pinned Rust target
+        working-directory: antt
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: Build stages 0 and 1
+        run: python3 -B .github/scripts/bootstrap_half.py first 340
+
+      - name: Pack stage 1 and Cargo downloads
+        run: |
+          tar -C ~/.cargo -cf - registry | zstd -T0 -3 -q -o crates.tar.zst
+          tar -C rattle --exclude=build/stage1/antt-cache --exclude=build/stage1/bootstrap.work -cf - build | zstd -T0 -3 -q -o stage1.tar.zst
+
+      - name: Publish intermediate stage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rattle-stage1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            crates.tar.zst
+            stage1.tar.zst
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  second:
+    name: Stages 2–5 (self-hosted compiler and fixed-point check)
+    needs: first
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make room on the runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      - name: Install the pinned Rust target
+        working-directory: antt
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: Download intermediate stage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-stage1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Restore stage 1 and Cargo downloads
+        run: |
+          mkdir -p ~/.cargo
+          zstd -dc crates.tar.zst | tar -C ~/.cargo -xf -
+          zstd -dc stage1.tar.zst | tar -C rattle -xf -
+          rm crates.tar.zst stage1.tar.zst
+
+      - name: Build stages 2 through 5
+        run: python3 -B .github/scripts/bootstrap_half.py second 170
+
+      - name: Prepare compiler and checksum
+        run: |
+          test -s rattle/build/rattle
+          test -x rattle/build/rattle
+          mkdir -p dist
+          install -m 755 rattle/build/rattle dist/rattle
+          sha256sum dist/rattle | tee dist/SHA256SUMS
+          {
+            echo "repository=juv4uk/rattle"
+            echo "source_commit=$GITHUB_SHA"
+            echo "target=x86_64-unknown-linux-musl"
+            echo "toolchain=nightly-2026-08-15"
+            echo "bootstrap=stages-4-and-5-byte-identical"
+            echo "trust_note=the resulting compiler itself is not formally verified"
+          } > dist/BUILD-INFO.txt
+
+      - name: Publish compiler artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rattle-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Write build summary
+        run: |
+          {
+            echo "## Rattle compiler published"
+            echo
+            echo "- Source commit: `$GITHUB_SHA`"
+            echo "- Target: `x86_64-unknown-linux-musl`"
+            echo "- Stages 4 and 5: byte-for-byte identical (bootstrap check passed)"
+            echo "- Artifact: `rattle-$GITHUB_SHA` (30-day retention)"
+            echo "- SHA-256:"
+            echo
+            echo "```text"
+            cat dist/SHA256SUMS
+            echo "```"
+          } >> "$GITHUB_STEP_SUMMARY"
