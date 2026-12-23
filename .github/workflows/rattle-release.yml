@@ -46,6 +46,20 @@ jobs:
 
       - name: Collect licenses and notices
         run: |
+          # notices.sh asks Cargo to resolve each crate, which fails for one that was yanked after
+          # the build (serde_core 1.0.229). So it unpacks the published archive of that exact version.
+          python3 - <<'PY'
+          p = "rattle/bootstrap/notices.sh"
+          s = open(p).read()
+          start = s.index('  echo "$1 = { version')
+          end = s.index('  license=$(sed', start)
+          fetch = (
+              '  mkdir -p "$work/src"\n'
+              '  curl -sSfL "https://static.crates.io/crates/$1/$1-$2.crate" | tar -xz -C "$work/src"\n'
+              '  manifest="$work/src/$1-$2/Cargo.toml"\n\n'
+          )
+          open(p, "w").write(s[:start] + fetch + s[end:])
+          PY
           bash rattle/bootstrap/notices.sh
           tar -C rattle/build -czf "$RUNNER_TEMP/out/notices.tar.gz" notices
           tar -tzf "$RUNNER_TEMP/out/notices.tar.gz" | wc -l
