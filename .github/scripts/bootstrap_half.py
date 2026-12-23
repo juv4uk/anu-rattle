@@ -25,7 +25,7 @@ SCRIPT = ROOT / "rattle/bootstrap.sh"
 START = 'echo "Stage 0"'
 CLEAR = "rm -rf build/stage{1..5}"
 CUT = 'echo "Stage 2"'
-STAGE = re.compile(r"Stage (\\d+)")
+STAGE = re.compile(r"Stage (\d+)")
 
 def halves(text):
     lines = text.splitlines()
@@ -36,7 +36,7 @@ def halves(text):
     if not clear < start < cut:
         raise ValueError("Unexpected order of bootstrap stage markers")
     setup = [line for line in lines[:start] if line != CLEAR]
-    return "\\n".join(lines[:cut]) + "\\n", "\\n".join(setup + lines[cut:]) + "\\n"
+    return "\n".join(lines[:cut]) + "\n", "\n".join(setup + lines[cut:]) + "\n"
 
 def span(seconds):
     minutes, rest = divmod(round(seconds), 60)
@@ -50,10 +50,10 @@ def summary(stages, end, problem, last):
         rows.append(f"| {name} | {span(finished - begun)} |")
     if problem:
         rows = [f"**{problem}**", "", "Last output:", "```text", *last, "```", "", *rows]
-    return "\\n".join(rows) + "\\n"
+    return "\n".join(rows) + "\n"
 
 def escaped(value):
-    return value.replace("%", "%25").replace("\\r", "%0D").replace("\\n", "%0A")
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 def run(script, limit):
     begun = time.monotonic()
@@ -107,7 +107,7 @@ def main(argv):
         with open(summary_path, "a", encoding="utf-8") as output:
             output.write(report)
     if problem:
-        details = "\\n".join([problem, *last[-5:]])
+        details = "\n".join([problem, *last[-5:]])
         print("::error title=Rattle bootstrap failed::" + escaped(details))
     return 1 if status else 0
 
