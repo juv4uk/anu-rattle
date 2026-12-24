@@ -11,6 +11,7 @@
 - `.github/workflows/rattle-release.yml`
 - `.github/workflows/anu-check.yml`
 - `.github/workflows/upstream-watch.yml`
+- `.github/workflows/release-draft.yml`
 - `experiments/proofs/addten/BUILD.bazel`
 - `experiments/proofs/addten/src/lib.rt`
 - `experiments/proofs/addten/proofs/Lib.antt`

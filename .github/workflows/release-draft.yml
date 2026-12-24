@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: LicenseRef-VOLNOSTI
+# Чернетка релізу: компілятор Rattle, запакований пакетним менеджером bazar.
+# bazar (AHAPXICT, ВОЛЬНОСТІ) береться готовим із релізу juv4uk/wsm-desktop;
+# компілятор і notices - із релізу juv4uk/rattle. Rattle лишається під Apache-2.0
+# (Copyright 2026 Anthropic PBC). Реліз лишається чернеткою, поки його не
+# опублікує власник.
+name: Release draft with bazar
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BAZAR_RELEASE: fpc-3.3.1-4720c13-wsm-71d8593
+  BAZAR_SHA256: e7038e224349b9aa1f8aab5daeb868aeeae04d347fceadd7abdf9078aae12c67
+  RATTLE_RELEASE: rattle-c735baaf8
+  RATTLE_SHA256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+  PACKAGE: rattle-c735baaf8
+
+jobs:
+  draft:
+    name: Pack, verify, draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Взяти bazar і компілятор, звірити суми
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$BAZAR_RELEASE" -R juv4uk/wsm-desktop -p bazar -D in
+          gh release download "$RATTLE_RELEASE" -R juv4uk/rattle -p rattle -p notices.tar.gz -D in
+          echo "$BAZAR_SHA256  in/bazar" | sha256sum --check --strict
+          echo "$RATTLE_SHA256  in/rattle" | sha256sum --check --strict
+          chmod +x in/bazar
+
+      - name: Зібрати теку пакета з ліцензіями
+        run: |
+          mkdir -p package/bin package/share/licenses/rattle dist
+          install -m 755 in/rattle package/bin/rattle
+          cp LICENSE NOTICE package/share/licenses/rattle/
+          tar -C package/share/licenses/rattle -xzf in/notices.tar.gz
+          printf 'Rattle, Copyright 2026 Anthropic PBC, Apache-2.0\nSource: https://github.com/anthropics/rattle\nBinary: juv4uk/rattle release %s\n' \
+            "$RATTLE_RELEASE" > package/share/licenses/rattle/SOURCE
+
+      - name: Запакувати й перевірити встановленням
+        run: |
+          in/bazar pack package "dist/$PACKAGE.nar"
+          in/bazar install "dist/$PACKAGE.nar" --root "$RUNNER_TEMP/root"
+          installed=$(find "$RUNNER_TEMP/root" -mindepth 1 -maxdepth 1 -type d -name "$PACKAGE-*")
+          test -n "$installed"
+          in/bazar check "$installed" --archive "dist/$PACKAGE.nar"
+          echo "$RATTLE_SHA256  $installed/bin/rattle" | sha256sum --check --strict
+          test -x "$installed/bin/rattle"
+          xz -T0 -6 "dist/$PACKAGE.nar"
+          cp in/bazar dist/bazar
+          (cd dist && sha256sum bazar "$PACKAGE.nar.xz" | tee SHA256SUMS)
+          echo "Пакет встановлюється як \`$(basename "$installed")\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Створити чернетку релізу
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > body.md <<NOTES
+          Rattle, Copyright 2026 Anthropic PBC, Apache License 2.0. Source: https://github.com/anthropics/rattle
+          Ліцензії та notices усього, що входить у компілятор, лежать у пакеті: share/licenses/rattle.
+
+          bazar - AHAPXICT, ВОЛЬНОСТІ: https://github.com/juv4uk/wsm-desktop
+
+          Встановлення (Linux x86-64):
+
+              sha256sum --check SHA256SUMS
+              chmod +x bazar && unxz $PACKAGE.nar.xz
+              ./bazar install $PACKAGE.nar --root ~/bazar
+          NOTES
+          gh release create "$PACKAGE-bazar-$GITHUB_RUN_NUMBER" dist/bazar "dist/$PACKAGE.nar.xz" dist/SHA256SUMS \
+            -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "Rattle c735baaf8, пакет bazar" --notes-file body.md
