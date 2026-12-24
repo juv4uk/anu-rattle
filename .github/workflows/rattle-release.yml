@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-VOLNOSTI
 # Keeps the bootstrapped compiler in a release, with the notices that upstream requires for the executable.
 name: Rattle release
 
