@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 51244830539 -n rattle-c735baaf8030a3118e87fad207e5935c9be24013 -D rattle/build
+          gh release download rattle-c735baaf8 -R juv4uk/rattle -p rattle -D rattle/build
           echo "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  rattle/build/rattle" | sha256sum -c
           chmod +x rattle/build/rattle
       - name: Restore checked proofs
