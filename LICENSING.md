@@ -22,7 +22,9 @@
   функцію;
 - `.github/scripts/bootstrap_half.py` - перероблено з
   [Open Rattle](https://github.com/openrattleorg/rattle), і
-  `.github/workflows/rattle-bootstrap.yml`.
+  `.github/workflows/rattle-bootstrap.yml`;
+- `.github/workflows/rattle-quick.yml` - швидка збірка: кроки підготовки взято з
+  `rattle-bootstrap.yml`, тому теж Apache-2.0.
 
 ## Звідки взято · Provenance
 
