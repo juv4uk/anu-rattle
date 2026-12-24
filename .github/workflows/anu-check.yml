@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: LicenseRef-VOLNOSTI
+# Чи годиться щойно зібраний компілятор для мови Anu: її тести значення,
+# приклади, два перевірники й випадкові програми.
+name: Anu on the built compiler
+
+on:
+  workflow_run:
+    workflows: ["Rattle quick build", "Rattle bootstrap"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  anu:
+    name: Anu tests
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # вся історія: тести беруть з неї джерела тієї ревізії, до якої зроблено латку
+      - uses: actions/checkout@v4
+        with:
+          path: compiler
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: juv4uk/anu
+          path: anu-repo
+          persist-credentials: false
+
+      - name: Компілятор зі збірки, а при запуску вручну - з релізу
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ github.event.workflow_run.name }}
+          RUN: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          case "$BUILD" in
+            "Rattle quick build") gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "rattle-quick-$SHA" -D got ;;
+            "Rattle bootstrap") gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "rattle-$SHA" -D got ;;
+            *) gh release download rattle-c735baaf8 -R juv4uk/rattle -p rattle -D got ;;
+          esac
+          mkdir -p artifact
+          cp "$(find got -type f -name rattle)" artifact/rattle
+          chmod +x artifact/rattle
+          cd artifact
+          sha256sum rattle | tee SHA256SUMS
+          echo "Компілятор: ${BUILD:-реліз rattle-c735baaf8}, $(cut -c1-64 SHA256SUMS)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Тести Anu
+        env:
+          CORE_KOMPILIATOR: rattle
+          RATTLE_ARTIFACT: ${{ github.workspace }}/artifact
+          RATTLE_FORK: ${{ github.workspace }}/compiler
+        run: |
+          python3 anu-repo/anu/testy.py
+          python3 anu-repo/anu/fuzz.py 100 ${{ github.run_number }}

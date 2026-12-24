@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: LicenseRef-VOLNOSTI
+# Раз на тиждень: що нового в anthropics/rattle і чи накладається ще латка мови
+# Anu. Лише звіт: нічого не зливає й не змінює.
+name: Upstream watch
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: Report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: compiler
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: juv4uk/anu
+          path: anu-repo
+          persist-credentials: false
+
+      - name: Порівняти з upstream
+        working-directory: compiler
+        run: |
+          git fetch -q https://github.com/anthropics/rattle.git main
+          base=$(git merge-base HEAD FETCH_HEAD)
+          new=$(git rev-list --count "$base..FETCH_HEAD")
+          compiler=$(git diff --name-only "$base" FETCH_HEAD -- rattle/compiler rattle/library antt | wc -l)
+          tree=$(mktemp -d)
+          git archive FETCH_HEAD rattle | tar -x -C "$tree"
+          if patch -d "$tree" -p1 --dry-run --batch < ../anu-repo/anu/dialect-checked.patch > "$tree.log" 2>&1; then
+            patch_says="накладається"
+          else
+            patch_says="НЕ накладається"
+          fi
+          {
+            echo "## anthropics/rattle"
+            echo
+            echo "- нових комітів: $new (від \`${base:0:9}\`)"
+            echo "- змінених файлів компілятора й бібліотеки: $compiler"
+            echo "- латка Anu: $patch_says"
+            echo
+            echo '```text'
+            git log --format='%h %ad %s' --date=short -30 "$base..FETCH_HEAD"
+            grep -iE 'fail|can.t' "$tree.log" | head -20 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Upstream::нових комітів: $new, файлів компілятора: $compiler, латка Anu $patch_says"
