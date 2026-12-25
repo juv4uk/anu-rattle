@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: LicenseRef-VOLNOSTI
+# Атаки на заяви Rattle: брехливі обіцянки й випадкові програми проти rustc.
+name: Attacks on Rattle
+
+on:
+  push:
+    branches: [main]
+    paths: ["ataky/**", ".github/workflows/ataky.yml"]
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: зерно випадку
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  SHA: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+  SEED: ${{ inputs.seed || github.run_number }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  programs:
+    name: Програми ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Компілятор
+        run: |
+          gh release download rattle-c735baaf8 -R juv4uk/rattle -p rattle -D "$HOME/r"
+          echo "$SHA  $HOME/r/rattle" | sha256sum -c && chmod +x "$HOME/r/rattle"
+          rustc --version
+      - name: Порівняти з rustc
+        run: python3 ataky/zvirka.py "$HOME/r/rattle" rattle/library "$SEED" ${{ matrix.shard }} 60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: programy-${{ matrix.shard }}
+          path: rozbizhnosti
+          if-no-files-found: ignore
+
+  promises:
+    name: Брехливі обіцянки
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Місце на диску
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - name: Компілятор
+        run: |
+          gh release download rattle-c735baaf8 -R juv4uk/rattle -p rattle -D rattle/build
+          echo "$SHA  rattle/build/rattle" | sha256sum -c && chmod +x rattle/build/rattle
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/rattle-disk
+            ~/.cache/rattle-repos
+          key: rattle-ataky-${{ github.run_id }}
+          restore-keys: |
+            rattle-ataky-
+            rattle-proofs-
+      - name: Атакувати
+        run: python3 ataky/sud.py rattle "$SEED" 8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: obitsianky
+          path: vyroky
