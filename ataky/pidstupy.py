@@ -61,7 +61,7 @@ CASES = {
 }
 F = "#[total]\npub fn f(x: u8) -> u8 ensures { result ≡ 0 } { return x; }"
 HEAD = """mod proofs {𝓁} where
-from RattleGenerated.Prelude use ℕ, ◌≡◌, refl, ⊤, tt
+from RattleGenerated.Prelude use ℕ, ◌≡◌, refl, ⊤
 from Rattle.core.specs.Lemmas.Auto use auto
 """
 BAD = "pub bad : (x : ℕ) → x ≡ 0\n"

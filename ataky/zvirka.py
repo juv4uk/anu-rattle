@@ -69,6 +69,24 @@ def compare(path):
 
 
 os.makedirs("work", exist_ok=True)
+
+
+def stops():
+    """71 спосіб зупинити програму: Rattle мусить зупинитися там само, де rustc, і встигнути те саме надрукувати."""
+    path = HERE + "/zupynky.rs"
+    run(["rustc", "--edition", "2021", "-A", "warnings", "-A", "arithmetic_overflow", "-A", "unconditional_panic",
+         "-C", "overflow-checks=on", "-o", "work/stop.rustc", path], check=True)
+    run([COMPILER, "build", "--unproved", "--crate-name", "main", "--output", "work/stop.rattle",
+         "--library-crates", "core,os,access,heap,global,alloc,std",
+         *[f"{c}={LIBRARY}/{c}/src/lib.rt{d}" for c, d in DEPS.items()], f"main={path},core,std"], check=True)
+    wrong = []
+    for k in range(71):
+        a, b = run(["work/stop.rustc", str(k)]), run(["work/stop.rattle", str(k)])
+        if a.stdout != b.stdout or (a.returncode == 0) != (b.returncode == 0):
+            wrong.append(k)
+    return "zupynky", f"не збіглися: {wrong or 'жоден із 71'}", bool(wrong)
+
+
 paths = glob.glob(HERE + "/ruchni/*.rs") if SHARD == 0 else []
 for i in range(COUNT):
     seed = SEED * 100000 + SHARD * 1000 + i
@@ -84,6 +102,9 @@ if SHARD == 1:
             f.write(text)
 with ThreadPoolExecutor(os.cpu_count()) as pool:
     results = list(pool.map(compare, paths))
+if SHARD == 2:
+    results.append(stops())
+    print(*results[-1][:2])
 failed = [r for r in results if r[2]]
 for name, said, _ in failed or results[:8]:
     print(name, said)
