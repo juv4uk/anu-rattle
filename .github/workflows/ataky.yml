@@ -47,9 +47,15 @@ jobs:
           if-no-files-found: ignore
 
   promises:
-    name: Брехливі обіцянки
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Брехливі обіцянки, script: sud.py, count: 16, out: vyroky }
+          - { name: Глибші атаки, script: hlybshe.py, count: 12, out: vyroky-hlybshe }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -64,14 +70,14 @@ jobs:
           path: |
             ~/.cache/rattle-disk
             ~/.cache/rattle-repos
-          key: rattle-ataky-${{ github.run_id }}
+          key: rattle-ataky-${{ matrix.out }}-${{ github.run_id }}
           restore-keys: |
             rattle-ataky-
             rattle-proofs-
       - name: Атакувати
-        run: python3 ataky/sud.py rattle "$SEED" 16
+        run: python3 ataky/${{ matrix.script }} rattle "$SEED" ${{ matrix.count }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: obitsianky
-          path: vyroky
+          name: ${{ matrix.out }}
+          path: ${{ matrix.out }}
