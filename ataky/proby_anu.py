@@ -80,6 +80,28 @@ BAD = {
 'двоє &mut':m('let mut s = S { n: 1u32 };\nprintln!("{}", f(&mut s, &mut s));','struct S { n: u32, }\nfn f(a: &mut S, b: &mut S) -> u32 { a.n = 5u32; b.n = 6u32; return a.n; }\n'),
 }
 
+S='struct S { n: u32, }\n'; F='fn f(x: u32) -> u32 { return x; }\n'; G='fn g(s: &mut S) -> u32 { s.n += 1u32; return s.n; }\n'
+BAD.update({
+'поле без mut':S+m('let s = S { n: 1u32 };\ns.n = 2u32;\nprintln!("{}", s.n);'),'&mut від не mut':S+G+m('let s = S { n: 1u32 };\nprintln!("{}", g(&mut s));'),'елемент без mut':m('let a = [1u32; 2];\na[0usize] = 2u32;\nprintln!("{}", a[0usize]);'),
+'вжити після передачі':S+'fn h(s: S) -> u32 { return s.n; }\n'+m('let s = S { n: 1u32 };\nprintln!("{}", h(s));\nprintln!("{}", h(s));'),'вжити після let':S+m('let s = S { n: 1u32 };\nlet t = s;\nprintln!("{} {}", s.n, t.n);'),'передача в циклі':S+'fn h(s: S) -> u32 { return s.n; }\n'+m('let s = S { n: 1u32 };\nlet mut i = 0u32;\nwhile i < 2u32 { println!("{}", h(s)); i += 1u32; }'),
+'позичене змінено':m('let mut x = 1u32;\nlet r = &x;\nx = 2u32;\nprintln!("{}", *r);'),'& і &mut разом':S+'fn k(a: &S, b: &mut S) -> u32 { b.n = 5u32; return a.n; }\n'+m('let mut s = S { n: 1u32 };\nprintln!("{}", k(&s, &mut s));'),'поле і &mut':S+'fn k(b: &mut S, v: &u32) -> u32 { b.n = 5u32; return *v; }\n'+m('let mut s = S { n: 1u32 };\nprintln!("{}", k(&mut s, &s.n));'),
+'& замість &mut':S+G+m('let mut s = S { n: 1u32 };\nprintln!("{}", g(&s));'),'значення замість &':S+'fn h(s: &S) -> u32 { return s.n; }\n'+m('let s = S { n: 1u32 };\nprintln!("{}", h(s));'),'& замість значення':F+m('let x = 5u32;\nprintln!("{}", f(&x));'),'* від числа':m('let x = 5u32;\nprintln!("{}", *x);'),
+'аргумент bool':F+m('println!("{}", f(true));'),'аргумент u8':F+m('println!("{}", f(5u8));'),'аргумент usize':F+m('println!("{}", f(5usize));'),'аргумент u64':F+m('println!("{}", f(4294967296u64));'),
+'поле не того типу':S+m('let s = S { n: true };\nprintln!("{}", s.n);'),'поле u8 = u32':'struct B { k: u8, }\n'+m('let b = B { k: 300u32 };\nprintln!("{}", b.k);'),'присвоєно bool':m('let mut x = 1u32;\nx = true;\nprintln!("{}", x);'),'+= іншого':m('let mut x = 250u8;\nx += 10u32;\nprintln!("{}", x);'),'елемент іншого типу':m('let mut a = [0u8; 2];\na[0usize] = 300u32;\nprintln!("{}", a[0usize]);'),
+'масив різних':m('let a = [1u8, 2u32];\nprintln!("{}", a[1usize]);'),'масив менший за тип':m('let a: [u32; 3] = [1u32, 2u32];\nprintln!("{}", a[2usize]);'),'масив більший':m('let a: [u32; 1] = [1u32, 2u32];\nprintln!("{}", a[0usize]);'),'присвоєно інший масив':m('let mut a = [0u32; 2];\na = [1u32; 3];\nprintln!("{}", a[1usize]);'),
+'while числа':m('let mut i = 3u32;\nwhile i { i -= 1u32; }\nprintln!("{}", i);'),'assert числа':m('assert!(5u32);\nprintln!("1");'),'&& чисел':m('println!("{}", 5u32 && 6u32);'),'! числа u8 як bool':m('if !5u8 { println!("1"); }'),'< для bool і числа':m('println!("{}", true < 5u32);'),'== різних':m('println!("{}", 5u32 == 5u64);'),
+'return без значення':'fn f() -> u32 { return; }\n'+m('println!("{}", f());'),'return значення з порожньої':'fn f() { return 5u32; }\n'+m('f();\nprintln!("1");'),'return лише в if':'fn f(x: u32) -> u32 { if x > 1u32 { return 5u32; } }\n'+m('println!("{}", f(2u32));'),'друк порожньої':'fn f() { }\n'+m('println!("{}", f());'),'let порожньої':'fn f() { }\n'+m('let x: u32 = f();\nprintln!("{}", x);'),
+'друк запису':S+m('let s = S { n: 7u32 };\nprintln!("{}", s);'),'друк масиву':m('let a = [7u32; 2];\nprintln!("{}", a);'),'порівняння записів':S+m('let s = S { n: 7u32 };\nlet t = S { n: 7u32 };\nprintln!("{}", s == t);'),
+'два параметри однакові':'fn f(x: u32, x: u32) -> u32 { return x; }\n'+m('println!("{}", f(1u32, 2u32));'),'два поля однакові':'struct T { a: u32, a: u32, }\n'+m('let t = T { a: 1u32 };\nprintln!("{}", t.a);'),'дві сталі':'const K: u32 = 1u32;\nconst K: u32 = 2u32;\n'+m('println!("{}", K);'),'два записи':S+S+m('let s = S { n: 1u32 };\nprintln!("{}", s.n);'),'два main':m('println!("1");')+m('println!("2");'),
+'стала не того типу':'const K: u8 = 300u32;\n'+m('println!("{}", K);'),'стала завелика':'const K: u8 = 300;\n'+m('println!("{}", K);'),'змінити сталу':'const K: u32 = 1u32;\n'+m('K = 2u32;\nprintln!("{}", K);'),'let з ім\'ям сталої':'const K: u32 = 1u32;\n'+m('let K = 2u32;\nprintln!("{}", K);'),
+'from звуження':m('println!("{}", u8::from(300u32));'),'from u32 з u64':m('println!("{}", u32::from(4294967296u64));'),'usize from u32':m('println!("{}", usize::from(5u32));'),'from bool':m('println!("{}", bool::from(1u8));'),
+'мінус u32':m('println!("{}", -5u32);'),'main з результатом':'fn main() -> u32 { println!("1"); return 5u32; }\n','main з параметром':'fn main(x: u32) { println!("{}", x); }\n','значення без {}':m('println!("a", 5u32);'),'{} без значення':m('println!("{} {}", 5u32);'),'виклик числа':m('let x = 5u32;\nprintln!("{}", x(1u32));'),'поле числа':m('let x = 5u32;\nprintln!("{}", x.n);'),'індекс числа':m('let x = 5u32;\nprintln!("{}", x[0usize]);'),'чуже поле':S+'struct T { a: u32, b: u32, }\n'+m('let s = S { n: 1u32 };\nprintln!("{}", s.b);'),
+'повернути & на своє':'fn f() -> &u32 { let x = 5u32; return &x; }\n'+m('println!("{}", *f());'),'запис у собі':'struct T { a: T, }\n'+m('println!("1");'),'індекс u8':m('let a = [1u32; 2];\nprintln!("{}", a[b\'\\x01\']);'),'довжина не usize':m('let a = [1u32; 2u32];\nprintln!("{}", a[1usize]);'),'буфер малий read':'use system::read_stdin;\n'+m('let mut b = [0u8; 16];\nlet n = read_stdin(&mut b);\nprintln!("{}", n);'),'буфер малий write':'use system::write_stdout;\n'+m('let b = [65u8; 4];\nwrite_stdout(&b, 40usize);'),
+})
+
+# ввід довший за малий буфер, щоб було видно запис повз нього
+INPUT = b"x" * 5000
+
 
 def ours(text, place):
     """Вивід і код програми, зібраної compiler.anu, або None, якщо він відмовив."""
@@ -90,7 +112,11 @@ def ours(text, place):
     with open(path, "wb") as f:
         f.write(out)
     os.chmod(path, 0o755)
-    done = subprocess.run((["wsl", "--exec"] if os.name == "nt" else []) + [fuzz.linux_path(path)], capture_output=True, timeout=60)
+    command = (["wsl", "--exec"] if os.name == "nt" else []) + [fuzz.linux_path(path)]
+    try:
+        done = subprocess.run(command, input=INPUT, capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return (b"", "не скінчилася за 20 с"), ""
     return (done.stdout, done.returncode), ""
 
 
@@ -101,12 +127,12 @@ def probe(item):
     mine, refused = ours(text, place)
     reference = core.build(text, place)[0]
     if not good:
-        return name, "rustc ПРИЙНЯВ" if reference else "відхилив" if mine is None else f"ПРОПУСТИВ, друкує {mine[0][:40]}"
+        return name, "rustc ПРИЙНЯВ" if reference else "відхилив" if mine is None else f"ПРОПУСТИВ, друкує {mine[0][:40]}, код {mine[1]}"
     if not reference:
         return name, "rustc відхилив" + ("" if mine is None else ", compiler.anu ПРОПУСТИВ")
     if mine is None:
         return name, "відмова: " + refused
-    done = subprocess.run([reference], capture_output=True)
+    done = subprocess.run([reference], input=INPUT, capture_output=True, timeout=20)
     want = done.stdout.replace(b"\r\n", b"\n"), done.returncode
     return name, "однаково" if want == mine else f"*** РІЗНЕ: rustc {want}, compiler.anu {mine}"
 
