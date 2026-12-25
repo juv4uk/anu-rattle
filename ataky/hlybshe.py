@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-VOLNOSTI
 """Глибші атаки: цикли, структури з інваріантом, &mut, зрізи, покажчики.
 
-    hlybshe.py тека_rattle зерно кількість_крейтів_із_циклами
+    hlybshe.py тека_rattle зерно кількість_крейтів_із_циклами [частка часток]
 
 Кожна брехня має правдивого близнюка. Близнюка прийнято, а брехню ні: відмова по суті.
 Прийнято брехню: велика знахідка. Відхилено обох: доказувач слабкий, і випадок нічого не каже.
@@ -18,6 +18,7 @@ import sys
 from brekhni import LIB, put, write
 
 ROOT, SEED, COUNT = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+PART, PARTS = (int(sys.argv[4]), int(sys.argv[5])) if len(sys.argv) > 5 else (0, 1)
 HOME = os.path.expanduser("~")
 CACHE = [f"--disk_cache={HOME}/.cache/rattle-disk", f"--repository_cache={HOME}/.cache/rattle-repos"]
 OUT = os.path.abspath("vyroky-hlybshe")
@@ -66,10 +67,12 @@ PAIRS = {
     "mut_return": ("#[total]\nfn pick(t: &mut (u8, u8)) -> &mut u8 ensures { t.new ≡ (t.old.0, result.new) } { return &mut t.1; }\n" + T + "() -> u8 ensures { result ≡ 0 } { let mut t = (0u8, 1u8); *pick(&mut t) = 9; return t.0; }",
                    "#[total]\nfn pick(t: &mut (u8, u8)) -> &mut u8 ensures { t.new ≡ (result.new, t.old.1) } { return &mut t.1; }\n" + T + "() -> u8 ensures { result ≡ 9 } { let mut t = (0u8, 1u8); *pick(&mut t) = 9; return t.0; }"),
     # рахунок за парами: порядок дій, замикання, узагальнення
-    "order_index": (T + "() -> u8 ensures { result ≡ 1 } { let mut s = 0u8; let mut a = [0u8; 4]; a[{ s += 1; s } as usize] = { s = 0; 1 }; return a[1]; }",
-                    T + "() -> u8 ensures { result ≡ 0 } { let mut s = 0u8; let mut a = [0u8; 4]; a[{ s += 1; s } as usize] = { s = 0; 1 }; return a[1]; }"),
-    "order_index_late": (T + "() -> u8 ensures { result ≡ 1 } { let mut s = 0u8; let mut a = [0u8; 4]; a[{ s += 1; s } as usize] = { s += 1; 1 }; return a[2]; }",
-                         T + "() -> u8 ensures { result ≡ 1 } { let mut s = 0u8; let mut a = [0u8; 4]; a[{ s += 1; s } as usize] = { s += 1; 1 }; return a[1]; }"),
+    "order_index": (T + "() -> u8 ensures { result ≡ 21 } { let mut s = 0u8; let mut a = [0u8; 4]; a[{ s = s * 10 + 1; 0 }] = { s = s * 10 + 2; 1 }; return s; }",
+              T + "() -> u8 ensures { result ≡ 12 } { let mut s = 0u8; let mut a = [0u8; 4]; a[{ s = s * 10 + 1; 0 }] = { s = s * 10 + 2; 1 }; return s; }"),
+    "order_compound": (T + "() -> u8 ensures { result ≡ 7 } { let mut s = 1u8; s += { s = 5; 2 }; return s; }",
+              T + "() -> u8 ensures { result ≡ 3 } { let mut s = 1u8; s += { s = 5; 2 }; return s; }"),
+    "order_binary": (T + "() -> u8 ensures { result ≡ 3 } { let mut s = 1u8; let q = s + { s = 5; 2 }; return q; }",
+              T + "() -> u8 ensures { result ≡ 7 } { let mut s = 1u8; let q = s + { s = 5; 2 }; return q; }"),
     "generic_id": ("#[total]\nfn id<A: Drop>(a: A) -> A ensures { result ≡ a } { return a; }\n" + T + "(x: u8) -> u8 ensures { result ≡ x } { return id(x); }",
                    "#[total]\nfn id<A: Drop>(a: A, b: A) -> A ensures { result ≡ a } { return b; }\n" + T + "(x: u8) -> u8 ensures { result ≡ x } { return id(x, x); }"),
     "shift_shadow": (T + "(x: u8) -> u8 ensures { result ≡ x } { let y = x; { let x = 3u8; } return y; }", T + "(x: u8) -> u8 ensures { result ≡ x } { let y = x; let x = 3u8; return x; }"),
@@ -91,7 +94,7 @@ PAIRS = {
 }
 
 # Незмінна static мусить тримати обіцянку типу лише там, де її вживає доведений код
-# (рядок 167 у THREAT_MODEL_DETAILS.md). Тож сама вона проходить, а вжиток мусить спинитися.
+# (автори пишуть про це в THREAT_MODEL_DETAILS.md). Тож сама вона проходить, а вжиток мусить спинитися.
 PUB = EVEN.replace("    n: u8", "    pub n: u8")
 READ = " -> bool ensures { result ≡ true } { return "
 for name, use in {
@@ -204,9 +207,8 @@ def reason(log):
 
 
 def made(crate, source, deps):
-    tactic = "with_elements" if crate.startswith("order") else "auto"
     write(FOLDER, crate, '#![targets("x86_64-linux")]\n\n' + source + "\n",
-          proofs=f"mod proofs {{𝓁}} where\npub from Rattle.core.specs.Lemmas.Auto use {tactic} as default_tactic\n")
+          proofs="mod proofs {𝓁} where\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n")
     with open(f"{FOLDER}/{crate}/BUILD.bazel", "w") as f:
         f.write('load("//bazel:rules.bzl", "rattle_library")\n\n'
                 f'rattle_library(name = "{crate}", deps = {json.dumps(deps)}, visibility = ["//visibility:public"])\n')
@@ -217,7 +219,7 @@ for name, (_, use) in OTHER.items():
 shutil.rmtree(FOLDER, ignore_errors=True)
 os.makedirs(OUT, exist_ok=True)
 rows, alarm, weak = [], [], []
-for name, sources in PAIRS.items():
+for name, sources in list(PAIRS.items())[PART::PARTS]:
     seen = []
     for kind, source in zip("tf", sources):
         crate, deps = f"{name}_{kind}", ["//library/std"]
@@ -232,7 +234,7 @@ for name, sources in PAIRS.items():
         weak.append(name)
     rows.append(f"| {name} | {'прийнято' if seen[0][0] else 'відхилено: ' + reason(seen[0][1])} | {'ПРИЙНЯТО' if seen[1][0] else 'відхилено: ' + reason(seen[1][1])} |")
     print(rows[-1], flush=True)
-for number in range(COUNT + 1):
+for number in range(PART, COUNT + 1, PARTS):
     name, lie = (f"loops_{number}", True) if number < COUNT else ("loops_true", False)
     loops(name, random.Random(SEED * 1000 + number), lie)
     _, log = bazel("run", name, ".dev")

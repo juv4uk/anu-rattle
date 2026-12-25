@@ -32,13 +32,26 @@ def run(command, **more):
     return subprocess.run(command, capture_output=True, timeout=600, **more)
 
 
+CAP = 8_000_000
+
+
+def output(program):
+    """Вивід програми й код. Балакучу програму спиняємо на CAP байтах: код тоді -1, а порівнюємо початок."""
+    with subprocess.Popen([program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        out = process.stdout.read(CAP)
+        if len(out) == CAP:
+            process.kill()
+            return subprocess.CompletedProcess(program, -1, out)
+        return subprocess.CompletedProcess(program, process.wait(60), out)
+
+
 def compare(path):
     name = os.path.splitext(os.path.basename(path))[0]
     base = f"work/{name}"
     made = run(["rustc", "--edition", "2021", "-A", "warnings", "-C", "overflow-checks=on", "-o", base + ".rustc", path])
     if made.returncode:
         return name, "rustc не прийняв: " + made.stderr.decode()[:300], False
-    expected = run([base + ".rustc"])
+    expected = output(base + ".rustc")
     said, bad = [], False
     if name in MODEL and expected.stdout != MODEL[name]:
         said, bad = ["обіцянка не збіглася з rustc: помилка в нашому генераторі"], True
@@ -50,7 +63,7 @@ def compare(path):
             said.append(f"{level}: не зібрав"); bad = True
             got = made.stderr
         else:
-            done = run([base + level])
+            done = output(base + level)
             got = done.stdout
             differ = sum(a != b for a, b in zip(expected.stdout.split(b"\n"), got.split(b"\n"))) \
                 + abs(expected.stdout.count(b"\n") - got.count(b"\n"))

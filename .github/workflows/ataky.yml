@@ -55,7 +55,10 @@ jobs:
       matrix:
         include:
           - { name: Брехливі обіцянки, script: sud.py, count: 16, out: vyroky }
-          - { name: Глибші атаки, script: hlybshe.py, count: 12, out: vyroky-hlybshe }
+          - { name: Глибші атаки 0, script: hlybshe.py, count: 12, part: 0 4, out: vyroky-hlybshe-0 }
+          - { name: Глибші атаки 1, script: hlybshe.py, count: 12, part: 1 4, out: vyroky-hlybshe-1 }
+          - { name: Глибші атаки 2, script: hlybshe.py, count: 12, part: 2 4, out: vyroky-hlybshe-2 }
+          - { name: Глибші атаки 3, script: hlybshe.py, count: 12, part: 3 4, out: vyroky-hlybshe-3 }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -75,9 +78,9 @@ jobs:
             rattle-ataky-
             rattle-proofs-
       - name: Атакувати
-        run: python3 ataky/${{ matrix.script }} rattle "$SEED" ${{ matrix.count }}
+        run: python3 ataky/${{ matrix.script }} rattle "$SEED" ${{ matrix.count }} ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ${{ matrix.out }}
-          path: ${{ matrix.out }}
+          path: vyroky*
