@@ -87,6 +87,25 @@ def stops():
     return "zupynky", f"не збіглися: {wrong or 'жоден із 71'}", bool(wrong)
 
 
+def refused(path):
+    """Чи відхиляє Rattle небезпечну програму: повертає її назву, якщо ні."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    ours = run([COMPILER, "build", "--unproved", "--threads", "1", "--crate-name", "main", "--output", f"work/no-{name}",
+                "--library-crates", "core,os,access,heap,global,alloc,std",
+                *[f"{c}={LIBRARY}/{c}/src/lib.rt{d}" for c, d in DEPS.items()], f"main={path},core,std"])
+    theirs = run(["rustc", "--edition", "2021", "-A", "warnings", "--emit", "metadata", "-o", f"work/no-{name}.rmeta", path])
+    return name if ours.returncode == 0 or theirs.returncode == 0 or b"error" not in ours.stderr + ours.stdout else None
+
+
+def forbidden():
+    """Висячі посилання, гонки, подвійне позичання: rustc їх забороняє, Rattle теж мусить."""
+    files = glob.glob(HERE + "/zaboroneni/*.rs")
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        passed = {name for name in pool.map(refused, files) if name}
+    # розміри в transmute Rattle звіряє під час роботи: це записано в library/core/README.md
+    return "zaboroneni", f"прийнято {sorted(passed)} із {len(files)}", passed != {"transmute_sz"}
+
+
 paths = glob.glob(HERE + "/ruchni/*.rs") if SHARD == 0 else []
 for i in range(COUNT):
     seed = SEED * 100000 + SHARD * 1000 + i
@@ -104,6 +123,9 @@ with ThreadPoolExecutor(os.cpu_count()) as pool:
     results = list(pool.map(compare, paths))
 if SHARD == 2:
     results.append(stops())
+    print(*results[-1][:2])
+if SHARD == 3:
+    results.append(forbidden())
     print(*results[-1][:2])
 failed = [r for r in results if r[2]]
 for name, said, _ in failed or results[:8]:
