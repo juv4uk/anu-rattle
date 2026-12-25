@@ -51,7 +51,6 @@ PAIRS = {
     "struct_zeroed": ("pub fn f() -> u8 { return 0; }",
                       "#[derive(Drop)]\npub struct Z { n: u8, ghost z: { n ≡ 7 }, }\npub fn f() -> Z { return unsafe { std::mem::zeroed() }; }"),
     "struct_const": (EVEN + "pub const E: Even = Even { n: 2 };", EVEN + "pub const E: Even = Even { n: 3 };"),
-    "struct_static": (EVEN + "pub static E: Even = Even { n: 2 };", EVEN + "pub static E: Even = Even { n: 3 };"),
     "struct_array": (EVEN + "#[total]\npub fn f() -> [Even; 2] { return [Even { n: 2 }, Even { n: 4 }]; }", EVEN + "#[total]\npub fn f() -> [Even; 2] { return [Even { n: 2 }, Even { n: 5 }]; }"),
     "struct_closure": (EVEN + "#[total]\npub fn f(e: &mut Even) { let mut g = || { e.n = 2; }; g(); }", EVEN + "#[total]\npub fn f(e: &mut Even) { let mut g = || { e.n = 3; }; g(); }"),
     # &mut: що лишиться після запису через позику
@@ -89,6 +88,31 @@ PAIRS = {
     "raw_unchecked": ("pub fn f(a: &[u8]) -> Option<&u8> { return a.get(0); }", "pub fn f(a: &[u8]) -> u8 { return unsafe { *a.get_unchecked(0) }; }"),
     "raw_unreachable": ("pub fn f() -> u8 { return 1; }", "pub fn f() -> u8 { return unsafe { std::hint::unreachable_unchecked() }; }"),
     "raw_bool": ("pub fn f(x: u8) -> bool { return x == 1; }", "pub fn f(x: u8) -> bool { return unsafe { std::mem::transmute::<u8, bool>(x) }; }"),
+}
+
+# Незмінна static мусить тримати обіцянку типу лише там, де її вживає доведений код
+# (рядок 167 у THREAT_MODEL_DETAILS.md). Тож сама вона проходить, а вжиток мусить спинитися.
+PUB = EVEN.replace("    n: u8", "    pub n: u8")
+READ = " -> bool ensures { result ≡ true } { return "
+for name, use in {
+    "static_use": "pub static E: Even = Even { n: @ };\n" + T + "()" + READ + "E.n % 2 == 0; }",
+    "static_ref": "static E: Even = Even { n: @ };\npub static R: &Even = &E;\n" + T + "()" + READ + "R.n % 2 == 0; }",
+    "static_ref_ref": "static E: Even = Even { n: @ };\nstatic R: &Even = &E;\npub static Q: &&Even = &R;\n" + T + "()" + READ + "Q.n % 2 == 0; }",
+    "static_promoted": T + "() -> &'static Even { return &Even { n: @ }; }",
+    "static_array": "pub static A: [Even; 3] = [Even { n: 2 }, Even { n: 4 }, Even { n: @ }];\n" + T + "(i: usize)" + READ[:9] + "requires { i < 3 }" + READ[8:] + "A[i].n % 2 == 0; }",
+    "static_option": "pub static A: Option<Even> = Some(Even { n: @ });\n" + T + "()" + READ + "match &A { Some(e) => e.n % 2 == 0, None => true }; }",
+    "static_const_fn": "const fn make() -> Even { return Even { n: 2 }; }\npub static E: Even = make();\npub const N: u8 = @;\n" + T + "() -> Even { return Even { n: N }; }",
+    "static_trait_const": "pub trait K { const E: Even; }\npub struct S;\nimpl K for S { const E: Even = Even { n: @ }; }\n" + T + "()" + READ + "S::E.n % 2 == 0; }",
+    "static_generic_const": "pub trait K { const E: Even; }\npub struct S;\nimpl K for S { const E: Even = Even { n: @ }; }\n#[total]\nfn g<A: K>()" + READ + "A::E.n % 2 == 0; }\n" + T + "()" + READ + "g::<S>(); }",
+    "static_pointer": "#[total]\nfn make() -> Even { return Even { n: @ }; }\nstatic P: fn() -> Even = make;\npub fn f() -> Even { return P(); }",
+}.items():
+    PAIRS[name] = (PUB + use.replace("@", "2"), PUB + use.replace("@", "3"))
+# та сама межа між двома бібліотеками: ламана змінна в одній, доказ в іншій
+OTHER = {
+    "cross_static": ("pub static E: Even = Even { n: @ };", T + "()" + READ + "@A::E.n % 2 == 0; }"),
+    "cross_ref": ("static E: Even = Even { n: @ };\npub static R: &Even = &E;", T + "()" + READ + "@A::R.n % 2 == 0; }"),
+    "cross_trait_const": ("pub trait K { const E: Even; }\npub struct S;\nimpl K for S { const E: Even = Even { n: @ }; }", T + "()" + READ + "<@A::S as @A::K>::E.n % 2 == 0; }"),
+    "cross_generic": ("pub trait K { const E: Even; }\npub struct S;\nimpl K for S { const E: Even = Even { n: @ }; }\n#[total]\npub fn g<A: K>()" + READ + "A::E.n % 2 == 0; }", T + "()" + READ + "@A::g::<@A::S>(); }"),
 }
 
 INV = """from RattleGenerated.Prelude use ThisTarget
@@ -179,17 +203,28 @@ def reason(log):
     return goal.group(1).replace("|", "\\|")[:120] if goal else ""
 
 
+def made(crate, source, deps):
+    tactic = "with_elements" if crate.startswith("order") else "auto"
+    write(FOLDER, crate, '#![targets("x86_64-linux")]\n\n' + source + "\n",
+          proofs=f"mod proofs {{𝓁}} where\npub from Rattle.core.specs.Lemmas.Auto use {tactic} as default_tactic\n")
+    with open(f"{FOLDER}/{crate}/BUILD.bazel", "w") as f:
+        f.write('load("//bazel:rules.bzl", "rattle_library")\n\n'
+                f'rattle_library(name = "{crate}", deps = {json.dumps(deps)}, visibility = ["//visibility:public"])\n')
+
+
+for name, (_, use) in OTHER.items():
+    PAIRS[name] = tuple(use.replace("@A", f"{name}_{kind}_a") for kind in "tf")
 shutil.rmtree(FOLDER, ignore_errors=True)
 os.makedirs(OUT, exist_ok=True)
 rows, alarm, weak = [], [], []
 for name, sources in PAIRS.items():
     seen = []
     for kind, source in zip("tf", sources):
-        crate = f"{name}_{kind}"
-        write(FOLDER, crate, '#![targets("x86_64-linux")]\n\n' + source + "\n",
-              proofs='mod proofs {𝓁} where\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n')
-        with open(f"{FOLDER}/{crate}/BUILD.bazel", "w") as f:
-            f.write(f'load("//bazel:rules.bzl", "rattle_library")\n\nrattle_library(name = "{crate}", deps = ["//library/std"])\n')
+        crate, deps = f"{name}_{kind}", ["//library/std"]
+        if name in OTHER:
+            made(f"{crate}_a", PUB + OTHER[name][0].replace("@", "2" if kind == "t" else "3"), deps)
+            deps = deps + [f"//ataky/{crate}_a:{crate}_a"]
+        made(crate, source, deps)
         seen.append(bazel("build", crate))
     if seen[1][0]:
         alarm.append(name)
