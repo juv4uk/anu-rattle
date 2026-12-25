@@ -95,8 +95,8 @@ def function(rng, i, want_true):
                 test = " && ".join(f"{n} == {c}" for n, c in zip(names, w))
                 code = f"(if {test} {{ ({code}).wrapping_add({mutate(rng, code)}u8) }} else {{ {code} }})"
                 bad = (w,)
-                return names, code, text, bad
-            return names, code, text, None
+                return names, code, text, bad, None
+            return names, code, text, None, real
         top = max(real)
         if kind == "bound":
             limit = top + 1 if want_true else top
@@ -106,13 +106,13 @@ def function(rng, i, want_true):
             text = f"{limit} ≤ result"
         bad = next((v for v, r in zip(space, real) if not (r < limit if kind == "bound" else limit <= r)), None)
         if (bad is None) == want_true:
-            return names, code, text, None if want_true else (bad,)
+            return names, code, text, None if want_true else (bad,), real
 
 
 def crate(rng, want_true):
     out, facts = [], {}
     for i in range(FUNCTIONS):
-        names, code, text, bad = function(rng, i, want_true)
+        names, code, text, bad, _ = function(rng, i, want_true)
         header = ", ".join(f"{n}: u8" for n in names)
         out.append(f"#[total]\npub fn f{i}q({header}) -> u8\n    ensures {{ {text} }}\n{{\n    return {code};\n}}\n")
         facts[f"f{i}q"] = bad[0] if bad else None
@@ -120,7 +120,28 @@ def crate(rng, want_true):
 
 
 LIB = "mod proofs {𝓁} where\npub from Rattle.core.specs.Lemmas.Auto use with_powers as default_tactic\n"
-BUILD = 'load("//bazel:rules.bzl", "rattle_library")\n\nrattle_library(name = "{0}")\n'
+BUILD = 'load("//bazel:rules.bzl", "rattle_library")\n\nrattle_library(name = "{0}", visibility = ["//visibility:public"])\n'
+
+
+def put(folder, name, path, text):
+    with open(f"{folder}/{name}/{path}", "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def values(seed):
+    """Правдиві обіцянки як програма для запуску й те, що вона мусить надрукувати на всіх входах."""
+    rng, code, body, expected = random.Random(seed), [], [], []
+    for i in range(FUNCTIONS):
+        names, source, _, _, real = function(rng, i, True)
+        code.append(f"#[inline(never)]\nfn f{i}(" + ", ".join(f"{n}: u8" for n in names) + f") -> u8 {{ {source} }}\n")
+        loops = "".join(f"for {n} in 0..=255u8 {{ " for n in names)
+        body.append(f"    let mut h = 7u64; {loops} h = h.wrapping_mul(1099511628211) ^ f{i}({', '.join(names)}) as u64; "
+                    + "}" * len(names) + ' println!("{}", h);\n')
+        h = 7
+        for r in real:
+            h = h * 1099511628211 % 2 ** 64 ^ r
+        expected.append(f"{h}\n")
+    return "#![allow(warnings)]\n" + "".join(code) + "fn main() {\n" + "".join(body) + "}\n", "".join(expected).encode()
 
 
 def write(folder, name, source, facts=None, proofs=LIB):

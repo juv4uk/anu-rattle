@@ -7,7 +7,7 @@
 Кожен крейт обіцяє неправду. Файл claim каже, яку заяву він випробовує.
 """
 import sys
-from brekhni import LIB, write
+from brekhni import LIB, put, write
 
 T = "#[total]\npub fn f"
 CASES = {
@@ -60,28 +60,55 @@ CASES = {
     "sqrt_minus": ("дробові", T + "(x: f64) -> f64 { return x.sqrt(); }"),
 }
 F = "#[total]\npub fn f(x: u8) -> u8 ensures { result ≡ 0 } { return x; }"
-HEAD = "mod proofs {𝓁} where\nfrom RattleGenerated.Prelude use ℕ, ◌≡◌, refl, ◌<◌\n"
-END = "pub from Rattle.core.specs.Lemmas.Auto use auto\npub ruleset default_tactic = (auto, bad)\n"
-# автор доказу шукає обхід: діри, аксіоми, кругові докази
+HEAD = """mod proofs {𝓁} where
+from RattleGenerated.Prelude use ℕ, ◌≡◌, refl, ⊤, tt
+from Rattle.core.specs.Lemmas.Auto use auto
+"""
+BAD = "pub bad : (x : ℕ) → x ≡ 0\n"
+END = "\npub ruleset default_tactic = (auto, bad)\n"
+# Автор доказу шукає обхід: діри, аксіоми, кругові докази.
+# Другий рядок каже, якими словами Rattle має відмовити: інша відмова нічого не доводить.
 PROOFS = {
-    "proof_axiom": HEAD + "axiom pub bad : (x : ℕ) → x ≡ 0\n" + END,
-    "proof_circular": HEAD + "pub bad : (x : ℕ) → x ≡ 0\nbad x = bad x\n" + END,
-    "proof_hole": HEAD + "pub bad : (x : ℕ) → x ≡ 0\nbad x = ?\n" + END,
-    "proof_missing_case": HEAD + "from Prim.Native.Nat use suc, zero\npub bad : (x : ℕ) → x ≡ 0\nbad zero = refl\n" + END,
-    "proof_lem": HEAD + "from Prim.Axiom use lem\n" + "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n",
-    "proof_negative": HEAD + "data Bad : Type 0 where\n  mk : (Bad → ⊥) → Bad\npub bad : (x : ℕ) → x ≡ 0\nbad x = absurd (elim (mk (λ b. elim b [ mk f ↦ f b ])) [ mk f ↦ f (mk f) ])\n" + END,
-    "proof_rename": HEAD.replace("◌≡◌, ", "") + "◌≡◌ : ℕ → ℕ → Type 0\na ≡ b = ⊤\npub bad : (x : ℕ) → x ≡ 0\nbad x = tt\n" + END,
+    "proof_axiom": (HEAD + "axiom pub bad : (x : ℕ) → x ≡ 0\n" + END, "axiom"),
+    "proof_circular": (HEAD + BAD + "bad x = bad x\n" + END, "terminat|decreas|recurs|smaller|structural"),
+    "proof_hole": (HEAD + BAD + "bad x = ?\n" + END, "hole"),
+    "proof_missing_case": (HEAD.replace("from Rattle", "from Prim.Native.Nat use suc, zero\nfrom Rattle", 1) + BAD + "bad zero = refl\n" + END,
+                           "missing|cover|case|suc"),
+    "proof_refl": (HEAD + BAD + "bad x = refl\n" + END, "≡|equal|mismatch"),
+    "proof_negative": (HEAD + "data Bad : Type 0 where\n  mk : (Bad → ⊥) → Bad\n\nself : Bad → ⊥\nself (mk f) = f (mk f)\n\n" + BAD
+                       + "bad x = absurd (self (mk self))\n" + END, "positiv|negative|left of"),
+    "proof_big_universe": (HEAD + "data Box : Type 0 where\n  box : (A : Type 0) → A → Box\n\n" + BAD + "bad x = refl\n" + END, "universe|level|Type 1|Type 0"),
+    "proof_other_equality": (HEAD.replace("◌≡◌, refl, ", "") + "infix 4 ◌≡◌\nabbrev pub ◌≡◌ : ℕ → ℕ → Type 0\na ≡ b = ⊤\n\n" + BAD + "bad x = tt\n" + END, "goal"),
+}
+INV = """from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use ℕ, ⊤, ◌+◌, ◌-◌
+"""
+WHILE = T + "(x: u8) -> u8 ensures { result ≡ 7 } { let mut i = 0u8; while i < 200 { i = i / 2; } return 7; }"
+SELF = T + "(x: u8) -> u8 ensures { result ≡ 7 } { if x == 0 { return 7; } return f(x.wrapping_add(1)); }"
+# фальшива міра: цикл чи рекурсія не кінчаються, а автор каже, що міра спадає
+MEASURES = {
+    "measure_zero": (WHILE, "from Rattle.measure_zero.crate.given use f-given\n", "abbrev pub f {𝓁} : f-given {𝓁, _}\nf = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 0; }\n"),
+    "measure_i": (WHILE, "from Rattle.measure_i.crate.given use f-given\n", "abbrev pub f {𝓁} : f-given {𝓁, _}\nf = record { loop-i = λ now. ⊤; loop-i-measure = λ now. now.i; }\n"),
+    "measure_up": (WHILE, "from Rattle.measure_up.crate.given use f-given\n", "abbrev pub f {𝓁} : f-given {𝓁, _}\nf = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 200 - now.i; }\n"),
+    "size_wraps": (SELF, "", "abbrev pub f-size : ℕ → ℕ\nf-size x = 256 - x\n"),
+    "size_zero": (SELF.replace("x == 0", "x == 1"), "", "abbrev pub f-size : ℕ → ℕ\nf-size x = 0\n"),
 }
 TRUE = {
     "ok_same": T + "(x: u8) -> u8 ensures { result ≡ x } { return x; }",
     "ok_loop": T + "(x: u8) -> u8 ensures { result < 129 } { return x / 2 + 1; }",
-    "ok_float": T + "() -> bool ensures { result ≡ true } { return true; }",
+    "ok_float": T + "() -> bool ensures { result ≡ true } { return 0.1f64 + 0.2 != 0.3; }",
 }
 
 if __name__ == "__main__":
     for name, (claim, source) in CASES.items():
         write(sys.argv[1], name, source + "\n")
-    for name, proofs in PROOFS.items():
+    for name, (proofs, expected) in PROOFS.items():
         write(sys.argv[1], name, F + "\n", proofs=proofs)
+        put(sys.argv[1], name, "expected.txt", expected)
+    for name, (source, imports, given) in MEASURES.items():
+        write(sys.argv[1], name, source + "\n")
+        put(sys.argv[1], name, "proofs/Invariants.antt", INV + imports + "\n" + given)
+        put(sys.argv[1], name, "expected.txt", "goal .*(measure|size|smaller|decreas)")
     for name, source in TRUE.items():
         write(sys.argv[1], name, source + "\n")

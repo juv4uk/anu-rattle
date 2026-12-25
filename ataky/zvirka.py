@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from brekhni import values  # noqa: E402
 from vypadkovi import prog  # noqa: E402
 
 COMPILER, LIBRARY, SEED, SHARD, COUNT = sys.argv[1], sys.argv[2], *map(int, sys.argv[3:6])
@@ -22,7 +23,9 @@ DEPS = {"core": "", "os": ",core", "access": ",core,os", "heap": ",core,access,o
         "alloc": ",core,global", "std": ",core,access,alloc,global,heap,os"}
 LEVELS = {"dev": [], "O3": ["-O3"], "baseline": ["--baseline"]}
 # вивід fmt у Rattle збирають цілим, перш ніж віддати: це записано в їхньому THREAT_MODEL_DETAILS
-KNOWN = {"znyshchennia": 4}
+# rustc знає знаки Юнікоду 18, Rattle лише 17, тож Debug інакше пише нові знаки
+KNOWN = {"znyshchennia": 4, "teksty": 103}
+MODEL = {}
 
 
 def run(command, **more):
@@ -37,6 +40,8 @@ def compare(path):
         return name, "rustc не прийняв: " + made.stderr.decode()[:300], False
     expected = run([base + ".rustc"])
     said, bad = [], False
+    if name in MODEL and expected.stdout != MODEL[name]:
+        said, bad = ["обіцянка не збіглася з rustc: помилка в нашому генераторі"], True
     for level, flags in LEVELS.items():
         made = run([COMPILER, "build", "--unproved", *flags, "--threads", "1", "--crate-name", "main", "--output", base + level,
                     "--library-crates", "core,os,access,heap,global,alloc,std",
@@ -70,6 +75,13 @@ for i in range(COUNT):
     paths.append(f"work/v{seed}.rs")
     with open(paths[-1], "w", newline="\n") as f:
         f.write(prog(seed))
+if SHARD == 1:
+    for i in range(12):
+        name = f"dovedene{SEED * 100 + i}"
+        text, MODEL[name] = values(SEED * 100 + i)
+        paths.append(f"work/{name}.rs")
+        with open(paths[-1], "w", newline="\n") as f:
+            f.write(text)
 with ThreadPoolExecutor(os.cpu_count()) as pool:
     results = list(pool.map(compare, paths))
 failed = [r for r in results if r[2]]
