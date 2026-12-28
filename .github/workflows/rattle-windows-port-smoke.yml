@@ -16,10 +16,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Check out anu-rattle
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
 
       - name: Check out the Windows port recipe
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
