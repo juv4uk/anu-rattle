@@ -1,5 +1,6 @@
 # Ready-made Rattle Foundation Windows x64 package.
-# Downloads a pinned official release asset, checks SHA-256, then builds and runs a project.
+# No checkout of this repository is needed: the installer fetches a pinned release,
+# checks its SHA-256, then builds and runs a throwaway native Windows project.
 # Windows can compile and run programs; proof checking is not supported on Windows yet.
 name: Rattle Windows ready release
 
@@ -19,11 +20,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
       - name: Set up Python required by cargo-rattle
         uses: actions/setup-python@v5
         with:
@@ -83,4 +79,4 @@ jobs:
           "- Installed: $env:RATTLE_INSTALLED" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- SHA-256: $env:RATTLE_SHA256" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- Windows proof support: $env:RATTLE_CAN_PROVE" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- Scope: compiler startup, project generation, native Windows build and execution." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Scope: checksum-verified install, compiler startup, project generation, native Windows build and execution." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
