@@ -1,0 +1,447 @@
+# SPDX-License-Identifier: LicenseRef-VOLNOSTI
+# Continue the Windows build from the completed Linux Stage 1–5 artifacts.
+name: Rattle Windows release from cached bootstrap
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/rattle-windows-resume.yml
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful Linux Stage 1–5 run whose export artifact should be reused
+        required: false
+        default: "52257507250"
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: rattle-windows-release
+  cancel-in-progress: false
+
+env:
+  SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id || '52257507250' }}
+  UPSTREAM_REV: c735baaf8030a3118e87fad207e5935c9be24013
+  WINDOWS_PORT_REV: 668be66209e32bc8d992cd0a084ba65a49cc970d
+  RELEASE_TAG: rattle-c735baaf8
+
+jobs:
+  prepare:
+    name: Reuse Linux bootstrap and prepare Windows inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Read the completed Stage 1–5 run and download its saved export
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID")"
+          sha="$(jq -r '.head_sha' <<<"$run_json")"
+          jobs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100")"
+          first="$(jq -r '.jobs[] | select(.name | startswith("Cold stages 0")) | .conclusion' <<<"$jobs_json")"
+          second="$(jq -r '.jobs[] | select(.name | startswith("Cold stages 2")) | .conclusion' <<<"$jobs_json")"
+          test "$first" = success
+          test "$second" = success
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Reusing successful Linux stages 1–5 from run $SOURCE_RUN_ID at $sha"
+          gh run download "$SOURCE_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -n "rattle-bootstrap-export-$sha" -D "$RUNNER_TEMP/bootstrap-export-archive"
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+            -p notices.tar.gz -D "$RUNNER_TEMP/current-notices"
+
+      - name: Check out the exact source used by the cached bootstrap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          path: source
+          persist-credentials: false
+
+      - name: Check out the pinned Windows port recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dreman1166-maker/Rattle-Wins-11
+          ref: ${{ env.WINDOWS_PORT_REV }}
+          path: windows-port
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Use stable Rust and install only the Windows target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-pc-windows-msvc --toolchain stable
+
+      - name: Adapt the bridge recipe to the hosted Linux runner and stable Cargo
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("windows-port/bridge/antt-win/build.sh")
+          source = path.read_text()
+          old_toolchain = "TOOLCHAIN=nightly-2026-08-15"
+          if source.count(old_toolchain) != 1:
+              raise SystemExit("unexpected bridge toolchain declaration")
+          source = source.replace(old_toolchain, "TOOLCHAIN=stable", 1)
+
+          start = source.find("HOST=(-Zhost-config")
+          end = source.find("\n\n# 3.", start)
+          if start < 0 or end < 0:
+              raise SystemExit("unexpected host-linker configuration block")
+          source = source[:start] + "HOST=()" + source[end:]
+
+          source = source.replace("--release --offline --lib", "--release --lib", 1)
+          path.write_text(source)
+          PY
+
+      - name: Build the AnTT Windows bridge with the runner's system linker
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          SRC: ${{ github.workspace }}/source
+          WORK: ${{ runner.temp }}/antt-win-work
+          OUT: ${{ runner.temp }}/antt-win-out
+        run: |
+          set -euo pipefail
+          bash windows-port/bridge/antt-win/build.sh
+
+      - name: Export compiler tree, library interfaces, and cached Linux MIR reference
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bootstrap-export"
+          zstd -dc "$RUNNER_TEMP/bootstrap-export-archive/rattle-bootstrap-export.tar.zst" |
+            tar -C "$RUNNER_TEMP/bootstrap-export" -xf -
+
+          COMPILER="$RUNNER_TEMP/bootstrap-export/rattle"
+          TREE="$RUNNER_TEMP/windows-tree"
+          REF="$RUNNER_TEMP/windows-ref"
+          LIB="$TREE/lib"
+          mkdir -p "$TREE" "$TREE/build" "$LIB" "$REF"
+
+          cp -aL source/rattle/compiler "$TREE/"
+          cp -aL source/rattle/library "$TREE/"
+          cp -aL "$RUNNER_TEMP/bootstrap-export/build/compiler" "$TREE/build/"
+
+          LIBRARIES="core,os,access,heap,global,alloc,std"
+          build_library() {
+            crate="$1"
+            shift
+            args=()
+            for dep in "$@"; do
+              args+=(--interface "$LIB/$dep.rti" --codegen-interface "$LIB/$dep.rtc")
+            done
+            "$COMPILER" interface --library-crates "$LIBRARIES" --crate-name "$crate" --output "$LIB/$crate.rti" "${args[@]}" "$TREE/library/$crate/src/lib.rt"
+            "$COMPILER" codegen-interface --library-crates "$LIBRARIES" --crate-name "$crate" --output "$LIB/$crate.rtc" "${args[@]}" "$TREE/library/$crate/src/lib.rt"
+          }
+
+          build_library core
+          build_library os core
+          build_library access core os
+          build_library global core
+          build_library heap core access os
+          build_library alloc core global
+          build_library std core access alloc global heap os
+
+          python windows-port/stage1/selflower.py "$COMPILER" "$TREE" "$REF" --jobs 8
+
+          python - "$TREE" "$REF/order.txt" <<'PY'
+          import os
+          import re
+          import sys
+
+          tree, output = sys.argv[1:]
+          seen = set()
+          order = []
+
+          def dependencies(crate):
+              with open(os.path.join(tree, crate.split(":")[0], "BUILD.bazel"), encoding="utf-8") as source:
+                  found = re.findall(r'^ *(?:deps = \\[)?\"//([^\"]*)', source.read(), re.M)
+              return ([] if crate == "library/core" else ["library/core"]) + found
+
+          def visit(crate):
+              seen.add(crate)
+              for dependency in dependencies(crate):
+                  if dependency not in seen:
+                      visit(dependency)
+              order.append(crate)
+
+          visit("compiler/cli/rattle")
+          with open(output, "w", encoding="utf-8", newline="\\n") as target:
+              target.write("\\n".join(order) + "\\n")
+          PY
+
+          mkdir -p "$RUNNER_TEMP/windows-inputs/bridge"
+          cp -a "$TREE" "$RUNNER_TEMP/windows-inputs/TREE"
+          cp -a "$REF" "$RUNNER_TEMP/windows-inputs/REF"
+          cp "$RUNNER_TEMP/antt-win-out/antt_bridge.lib" "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib"
+          cp "$RUNNER_TEMP/antt-win-out/native-static-libs.txt" "$RUNNER_TEMP/windows-inputs/bridge/native-static-libs.txt"
+          sha256sum "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib" > "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib.sha256"
+          cp windows-port/bridge/antt-win/antt.shims "$RUNNER_TEMP/windows-inputs/bridge/antt.shims"
+          {
+            echo "source_commit=$SOURCE_SHA"
+            echo "upstream_commit=$UPSTREAM_REV"
+            echo "windows_port_commit=$WINDOWS_PORT_REV"
+            echo "compiler_sha256=$(sha256sum "$COMPILER" | cut -d' ' -f1)"
+            echo "bridge_sha256=$(sha256sum "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib" | cut -d' ' -f1)"
+            echo "mir_crates=$(find "$REF" -maxdepth 1 -name '*.mir' | wc -l)"
+            echo "bootstrap_source=existing successful Linux Stage 1–5 artifact"
+            echo "rust_toolchain=stable"
+          } > "$RUNNER_TEMP/windows-inputs/BUILD-INFO.txt"
+
+      - name: Publish prepared Windows inputs for the Windows runner
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rattle-windows-inputs-${{ steps.source.outputs.sha }}
+          path: |
+            ${{ runner.temp }}/windows-inputs/TREE/
+            ${{ runner.temp }}/windows-inputs/REF/
+            ${{ runner.temp }}/windows-inputs/bridge/
+            ${{ runner.temp }}/windows-inputs/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  windows:
+    name: Native Windows Stage-1, Stage-2, tests, and package
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Check out the pinned Windows port recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dreman1166-maker/Rattle-Wins-11
+          ref: ${{ env.WINDOWS_PORT_REV }}
+          path: Rattle-Wins-11
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download the prepared Windows inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rattle-windows-inputs-${{ needs.prepare.outputs.source_sha }}
+          path: inputs
+
+      - name: Verify the bridge and all build inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($p in 'inputs/TREE/compiler/cli/rattle/BUILD.bazel', 'inputs/REF/rattle.mir', 'inputs/REF/order.txt', 'inputs/bridge/antt_bridge.lib', 'inputs/bridge/antt.shims') {
+            if (-not (Test-Path -LiteralPath $p)) { throw "missing $p" }
+          }
+          $expected = (Get-Content 'inputs/bridge/antt_bridge.lib.sha256').Trim().Split(' ')[0]
+          $actual = (Get-FileHash 'inputs/bridge/antt_bridge.lib' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw 'AnTT bridge checksum mismatch' }
+          Get-Content inputs/BUILD-INFO.txt | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Build native Windows Stage-1 compiler from cached Linux MIR
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mir = (Resolve-Path '../inputs/REF/rattle.mir').Path
+          $order = '@' + (Resolve-Path '../inputs/REF/order.txt').Path
+          $shims = (Resolve-Path 'bridge/antt-win/antt.shims').Path
+          $lib = (Resolve-Path '../inputs/bridge/antt_bridge.lib').Path
+          python stage1/build.py --portable --shims $shims --link $lib rattle $mir out/stage1/rattle $order
+          if ($LASTEXITCODE -ne 0) { throw "Stage-1 compiler build failed: $LASTEXITCODE" }
+          if (-not (Test-Path 'out/stage1/rattle/rattle.exe')) { throw 'Stage-1 compiler was not produced' }
+
+      - name: Rebuild the compiler with itself (Stage-2)
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python stage2/selfhost.py --portable out/stage1/rattle/rattle.exe ../inputs/TREE ../inputs/LOW out/stage2 ../inputs/bridge/antt_bridge.lib
+          if ($LASTEXITCODE -ne 0) { throw "Stage-2 self-host build failed: $LASTEXITCODE" }
+          if (-not (Test-Path 'out/stage2/rattle/rattle.exe')) { throw 'Stage-2 compiler was not produced' }
+          if (-not (Test-Path 'out/stage2/bootstrap/bootstrap.exe')) { throw 'Stage-2 bootstrap compiler was not produced' }
+
+      - name: Compare Windows lowering against cached Linux lowering
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python stage1/compare.py ../inputs/REF ../inputs/LOW
+          if ($LASTEXITCODE -ne 0) { throw 'Windows and Linux lowering outputs differ' }
+          $one = (Get-FileHash 'out/stage1/rattle/rattle.exe' -Algorithm SHA256).Hash
+          $two = (Get-FileHash 'out/stage2/rattle/rattle.exe' -Algorithm SHA256).Hash
+          if ($one -ne $two) { throw 'Stage-1 and Stage-2 compiler binaries are not byte-identical' }
+          Write-Host "Stage-1 and Stage-2 SHA-256: $one"
+
+      - name: Run native compiler tests
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tests/run_native.py --jobs 4 out/stage2/rattle/rattle.exe ../inputs/TREE/lib
+          if ($LASTEXITCODE -ne 0) { throw 'Native compiler test suite failed' }
+
+      - name: Run fast C-generation tests
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tests/run_fast.py --portable
+          if ($LASTEXITCODE -ne 0) { throw 'Fast backend test suite failed' }
+
+      - name: Package and verify the Windows release
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'rattle-windows-release'
+          $reference = Join-Path $root 'reference'
+          $expanded = Join-Path $root 'expanded'
+          $dist = Join-Path $root 'dist'
+          New-Item -ItemType Directory -Force $reference, $expanded, $dist | Out-Null
+
+          gh release download v0.1.0-win --repo dreman1166-maker/Rattle-Wins-11 --dir $reference --pattern rattle-win-x64.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the known-good Windows package layout' }
+          Expand-Archive -LiteralPath (Join-Path $reference 'rattle-win-x64.zip') -DestinationPath $expanded
+          $package = Join-Path $expanded 'rattle-win'
+          if (-not (Test-Path -LiteralPath (Join-Path $package 'bin/rattle.exe'))) { throw 'Reference package has no bin/rattle.exe' }
+
+          Copy-Item out/stage2/rattle/rattle.exe (Join-Path $package 'bin/rattle.exe') -Force
+          Copy-Item out/stage1/rattle/rattle.exe (Join-Path $package 'bin/rattle-stage1.exe') -Force
+          Copy-Item out/stage2/bootstrap/bootstrap.exe (Join-Path $package 'bin/bootstrap-stage2.exe') -Force
+          Copy-Item LICENSE (Join-Path $package 'LICENSE') -Force
+          $notice = Get-Content NOTICE -Raw
+          $notice = $notice.Replace('3237c1496bb7566637d2bacf51c67d8c984d4e56', 'c735baaf8030a3118e87fad207e5935c9be24013')
+          Set-Content -LiteralPath (Join-Path $package 'NOTICE') -Value $notice -NoNewline -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $package 'UPSTREAM_COMMIT') -Value 'c735baaf8030a3118e87fad207e5935c9be24013' -NoNewline -Encoding ascii
+
+          $noticesDir = Join-Path $package 'notices'
+          if (Test-Path $noticesDir) { Remove-Item $noticesDir -Recurse -Force }
+          $noticesArchive = Join-Path $env:RUNNER_TEMP 'current-notices/notices.tar.gz'
+          if (-not (Test-Path -LiteralPath $noticesArchive)) { throw 'Current compiler notices archive is missing' }
+          tar -xzf $noticesArchive -C $package
+          if (-not (Test-Path -LiteralPath (Join-Path $package 'notices/README.md'))) { throw 'Current notices were not extracted' }
+
+          @(
+            "source_commit=$env:SOURCE_SHA"
+            "upstream_commit=c735baaf8030a3118e87fad207e5935c9be24013"
+            "windows_port_commit=668be66209e32bc8d992cd0a084ba65a49cc970d"
+            "windows_runner=$env:ImageOS / $env:ImageVersion"
+            "bootstrap_source=existing Linux Stage 1–5 artifact; run 52257507250"
+            "stage1_sha256=$((Get-FileHash (Join-Path $package 'bin/rattle-stage1.exe') -Algorithm SHA256).Hash.ToLowerInvariant())"
+            "stage2_sha256=$((Get-FileHash (Join-Path $package 'bin/rattle.exe') -Algorithm SHA256).Hash.ToLowerInvariant())"
+            "bootstrap_sha256=$((Get-FileHash (Join-Path $package 'bin/bootstrap-stage2.exe') -Algorithm SHA256).Hash.ToLowerInvariant())"
+            "stage1_stage2_identical=true"
+          ) | Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding utf8
+
+          @'
+          from pathlib import Path
+          import hashlib
+          import sys
+
+          root = Path(sys.argv[1])
+          files = sorted(p for p in root.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+          lines = []
+          for path in files:
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.relative_to(root).as_posix()}")
+          (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          '@ | python - $package
+
+          $archive = Join-Path $dist 'rattle-win-x64.zip'
+          Compress-Archive -Path $package -DestinationPath $archive -CompressionLevel Optimal -Force
+
+          $installer = Get-Content install.ps1 -Raw
+          $oldUrl = "  `$url = ''"
+          $newUrl = "  `$url = 'https://github.com/juv4uk/anu-rattle/releases/download/rattle-c735baaf8'"
+          if (-not $installer.Contains($oldUrl)) { throw 'Installer URL placeholder was not found' }
+          $installer = $installer.Replace($oldUrl, $newUrl)
+          $installerPath = Join-Path $dist 'install.ps1'
+          Set-Content -LiteralPath $installerPath -Value $installer -NoNewline -Encoding utf8
+
+          $zipHash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $installerHash = (Get-FileHash $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sums = "$installerHash  install.ps1`n$zipHash  rattle-win-x64.zip`n"
+          [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), $sums, (New-Object System.Text.UTF8Encoding($false)))
+
+          $verify = Join-Path $root 'verify'
+          Expand-Archive -LiteralPath $archive -DestinationPath $verify
+          $verifiedPackage = Join-Path $verify 'rattle-win'
+          & (Join-Path $verifiedPackage 'bin/rattle.exe') --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged rattle.exe --help failed' }
+
+          $cases = @(
+            @{ src = 'examples/hello.rt'; args = @('--portable'); out = "hello`n"; exit = 0 },
+            @{ src = 'examples/fib.rt'; args = @(); out = ''; exit = 55 }
+          )
+          foreach ($case in $cases) {
+            $built = & (Join-Path $verifiedPackage 'bin/rattle-run.cmd') @($case.args) --build-only (Join-Path $verifiedPackage $case.src) 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "$($case.src) does not build: $built" }
+            $exe = ($built | Select-Object -Last 1).ToString().Trim()
+            if (-not (Test-Path -LiteralPath $exe)) { throw "build output is not an executable path: $exe" }
+            $got = (& $exe | Out-String) -replace "`r`n", "`n"
+            $code = $LASTEXITCODE
+            if ($code -ne $case.exit -or $got -ne $case.out) { throw "$($case.src): exit $code, stdout '$got'" }
+          }
+
+          Get-ChildItem $dist | Select-Object Name, Length | Format-Table | Out-String | Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          $notes = @'
+          Rattle, Copyright 2026 Anthropic PBC, Apache License 2.0. Source: https://github.com/anthropics/rattle
+          Compiler source revision: c735baaf8030a3118e87fad207e5935c9be24013.
+          Linux stages 1–5 were reused from the successful cached GitHub Actions run 52257507250.
+          Windows Stage-1 and Stage-2 were built natively; their compiler binaries matched byte-for-byte.
+          Windows tests passed: native compiler suite, fast C-generation suite, and packaged hello/fib smoke tests.
+
+          ## Linux x86-64
+          Download `rattle` and `SHA256SUMS`, then verify with `sha256sum --check SHA256SUMS`.
+
+          ## Windows x86-64
+          Download `rattle-win-x64.zip`, `install.ps1` and `SHA256SUMS.txt`.
+          In PowerShell:
+          
+              irm https://github.com/juv4uk/anu-rattle/releases/download/rattle-c735baaf8/install.ps1 | iex
+
+          The package includes the Stage-1 compiler, the Stage-2 compiler and bootstrap compiler. It also includes the Windows port tools and required notices.
+
+          This compiler is not formally verified. Rattle is a research preview and has not been security audited. Do not use it to run or verify untrusted code.
+          '@
+          Set-Content -LiteralPath (Join-Path $dist 'release-notes.md') -Value $notes -Encoding utf8
+
+      - name: Attach Windows assets to the existing compiler release
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:RUNNER_TEMP 'rattle-windows-release/dist'
+          gh release upload $env:RELEASE_TAG (Join-Path $dist 'rattle-win-x64.zip') (Join-Path $dist 'install.ps1') (Join-Path $dist 'SHA256SUMS.txt') --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Could not upload Windows release assets' }
+          gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --title 'Rattle c735baaf8 — Linux x86-64 and Windows x86-64' --notes-file (Join-Path $dist 'release-notes.md')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not update the release notes' }
+
+      - name: Write Windows release summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## Windows release continuation" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Reused completed Linux Stage 1–5 artifacts from run $env:SOURCE_RUN_ID" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Stable Cargo only for the Windows AnTT bridge" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
