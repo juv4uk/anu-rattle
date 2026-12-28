@@ -38,6 +38,7 @@ jobs:
           set -euo pipefail
           source_dir="$RUNNER_TEMP/previous-linux"
           compiler="$source_dir/rattle"
+          chmod 755 "$compiler"
           test -x "$compiler"
           grep -Fx 'repository=juv4uk/anu-rattle' "$source_dir/BUILD-INFO.txt"
           grep -Fx 'source_commit=3d89fced19142afdd6b2d609dcb08519e71b0b5e' "$source_dir/BUILD-INFO.txt"
