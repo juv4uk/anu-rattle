@@ -117,7 +117,7 @@ jobs:
           name: rattle-${{ github.sha }}
           path: dist/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 2
           compression-level: 0
 
       - name: Publish generated sources for the Windows build
