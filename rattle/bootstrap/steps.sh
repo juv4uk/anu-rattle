@@ -25,11 +25,17 @@ root() {
   ls "${1%:*}"/src/{lib,main}.rt "build/${1%:*}/src/lib.rt" 2> /dev/null || true
 }
 
+# TARGET=x86_64-windows adds the crate list in a crate's windows.deps, one crate per line.
 dependencies() {
+  local list
   [ "$1" = library/core ] || echo library/core
   sed -En 's|^ *(deps = \[)?"//([^"]*).*|\2|p' "${1%:*}/BUILD.bazel"
+  case "${TARGET:-}" in
+    x86_64-windows) list=windows.deps ;;
+    *) return 0 ;;
+  esac
+  if [ -f "${1%:*}/$list" ]; then cat "${1%:*}/$list"; fi
 }
-
 # Lists a crate and all those below it, each after its dependencies.
 crates() (
   declare -A seen
@@ -151,10 +157,9 @@ require_plain_files() {
 
 # step COMPILER FOLDER CRATE STEP ARGUMENT..
 step() {
-  ${RUN_UNDER:-} "$1" "$4" --library-crates core,os,access,heap,global,alloc,std \
+  ${RUN_UNDER:-} "$1" "$4" ${TARGET:+--target "$TARGET"} --library-crates core,os,access,heap,global,alloc,std \
     --crate-name "$(name "$3")" --output "$2/$(name "$3").$4" "${@:5}"
 }
-
 # source_step COMPILER FOLDER CRATE STEP
 source_step() {
   local dependency options=()
