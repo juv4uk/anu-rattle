@@ -1,7 +1,7 @@
-# Ready-made third-party Windows port smoke recipe.
-# Verifies the pinned release checksum, MSVC toolchain, compiler startup,
-# and native x64 executables. This is not a bootstrap of this repository.
-name: Rattle Windows ready-made port
+# Ready-made Rattle Foundation Windows x64 package.
+# Downloads a pinned official release asset, checks SHA-256, then builds and runs a project.
+# Windows can compile and run programs; proof checking is not supported on Windows yet.
+name: Rattle Windows ready release
 
 on:
   workflow_dispatch:
@@ -15,119 +15,72 @@ permissions:
 
 jobs:
   windows:
-    name: Verify pinned Windows compiler and build native programs
+    name: Install verified compiler and build a native Windows program
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Check out the pinned Windows port source
+      - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: dreman1166-maker/Rattle-Wins-11
-          ref: 668be66209e32bc8d992cd0a084ba65a49cc970d
-          path: Rattle-Wins-11
           persist-credentials: false
 
-      - name: Set up Python
+      - name: Set up Python required by cargo-rattle
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: "3.12"
 
-      - name: Check source scripts and attribution
-        working-directory: Rattle-Wins-11
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          python -m compileall -q tools stage1 stage2 tests bridge
-          foreach ($n in 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'NOTICE', 'README.md', 'install.ps1') {
-            if (-not (Test-Path -LiteralPath $n)) { throw "missing $n" }
-          }
-          foreach ($f in 'NOTICE', 'README.md') {
-            $text = Get-Content -LiteralPath $f -Raw
-            foreach ($s in 'Sujay Jayakar', 'Ben Driscoll', 'Rohan Yadav', 'Anthropic PBC') {
-              if (-not $text.Contains($s)) { throw "$f is missing attribution: $s" }
-            }
-          }
+      - name: Install pinned Rattle Foundation Windows release
+        id: setup
+        uses: rattle-foundation/setup-rattle@cc31103846592a0e0d3363a02303feeed3b159cc
+        with:
+          version: "0.1.0-preview.4"
+          sha256: "3baf9be958781dfadeec90360c65c1978fa14f7f7686e62362973bbb6ccbb90a"
+          summary: true
 
-      - name: Compile the native MSVC auto-tuner
-        working-directory: Rattle-Wins-11
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          python -c "import sys, os; sys.path.insert(0, 'tools'); import winenv; tc = winenv.toolchain(); assert tc, winenv.MISSING; winenv.compile_tuner(tc, os.path.abspath('out/ci/rattle_tune.dll'), 'dll'); winenv.compile_tuner(tc, os.path.abspath('out/ci/rattle-tune.exe'), 'exe'); print('tuner ok')"
-          if ($LASTEXITCODE -ne 0) { throw 'the auto-tuner does not compile with MSVC' }
-
-      - name: Download and verify the pinned Windows release
-        working-directory: Rattle-Wins-11
+      - name: Build and run a native Windows program
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = 'v0.1.0-win'
-          $repo = 'dreman1166-maker/Rattle-Wins-11'
-          $dir = Join-Path $env:RUNNER_TEMP 'release'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          gh release download $tag --repo $repo --dir $dir --pattern rattle-win-x64.zip --pattern SHA256SUMS.txt
-          if ($LASTEXITCODE -ne 0) { throw "cannot download release $tag" }
-          $want = @(Get-Content "$dir/SHA256SUMS.txt" | Where-Object { $_ -match '^[0-9a-f]{64}  rattle-win-x64\.zip$' })
-          if ($want.Count -ne 1) { throw 'SHA256SUMS.txt does not name rattle-win-x64.zip once' }
-          $actual = (Get-FileHash "$dir/rattle-win-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $want[0].Substring(0, 64)) { throw 'rattle-win-x64.zip checksum mismatch' }
-
-      - name: Start the Windows compiler and build native x64 programs
-        working-directory: Rattle-Wins-11
-        shell: pwsh
+          RATTLE_CAN_PROVE: ${{ steps.setup.outputs.can-prove }}
+          RATTLE_INSTALLED: ${{ steps.setup.outputs.installed }}
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not [Environment]::Is64BitOperatingSystem) { throw '64-bit Windows is required' }
-          $extract = Join-Path $env:RUNNER_TEMP 'rattle-windows-extracted'
-          Expand-Archive "$env:RUNNER_TEMP/release/rattle-win-x64.zip" -DestinationPath $extract
-          $pkg = Join-Path $extract 'rattle-win'
-          $compiler = Join-Path $pkg 'bin/rattle.exe'
-          if (-not (Test-Path -LiteralPath $compiler)) { throw 'package is missing bin/rattle.exe' }
-          if (-not (Select-String -LiteralPath "$pkg/NOTICE" -SimpleMatch 'Sujay Jayakar' -Quiet)) { throw 'packaged NOTICE lacks attribution' }
+          if ($env:RATTLE_CAN_PROVE -ne 'false') { throw "Expected Windows preview without proof support, got: $env:RATTLE_CAN_PROVE" }
+          Write-Host $env:RATTLE_INSTALLED
 
-          function Assert-X64Pe([string]$Path) {
-            $bytes = [IO.File]::ReadAllBytes($Path)
-            if ($bytes.Length -lt 64) { throw "$Path is too short to be a PE executable" }
-            $offset = [BitConverter]::ToInt32($bytes, 0x3c)
-            if ($offset -lt 0 -or $offset + 6 -gt $bytes.Length) { throw "$Path has an invalid PE header offset" }
-            if ($bytes[$offset] -ne 0x50 -or $bytes[$offset + 1] -ne 0x45) { throw "$Path has no PE signature" }
-            $machine = [BitConverter]::ToUInt16($bytes, $offset + 4)
-            if ($machine -ne 0x8664) { throw "$Path is not an x64 PE (machine 0x$('{0:x4}' -f $machine))" }
+          cargo-rattle --version
+          if ($LASTEXITCODE -ne 0) { throw "cargo-rattle --version failed: $LASTEXITCODE" }
+          rattle --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "rattle --help failed: $LASTEXITCODE" }
+
+          $work = Join-Path $env:RUNNER_TEMP 'rattle-foundation-windows-smoke'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Push-Location $work
+          try {
+            cargo-rattle new hello
+            if ($LASTEXITCODE -ne 0) { throw "cargo-rattle new failed: $LASTEXITCODE" }
+            Push-Location hello
+            try {
+              cargo-rattle run
+              if ($LASTEXITCODE -ne 0) { throw "cargo-rattle run failed: $LASTEXITCODE" }
+            } finally {
+              Pop-Location
+            }
+          } finally {
+            Pop-Location
           }
 
-          Assert-X64Pe $compiler
-          & $compiler --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "rattle.exe --help failed: $LASTEXITCODE" }
-
-          $hello = 'hello' + [char]10
-          $cases = @(
-            @{ src = 'examples/hello.rt'; args = @('--portable'); out = $hello; exit = 0; name = 'hello' },
-            @{ src = 'examples/fib.rt'; args = @(); out = ''; exit = 55; name = 'fib' }
-          )
-          $outDir = Join-Path $env:RUNNER_TEMP 'rattle-windows-programs'
-          New-Item -ItemType Directory -Force $outDir | Out-Null
-          foreach ($c in $cases) {
-            $built = & "$pkg/bin/rattle-run.cmd" @($c.args) --build-only (Join-Path $pkg $c.src) 2>&1
-            if ($LASTEXITCODE -ne 0) { throw "$($c.src) does not build: $built" }
-            $exe = ($built | Select-Object -Last 1).ToString().Trim()
-            if (-not (Test-Path -LiteralPath $exe)) { throw "build output is not an executable path: $exe" }
-            Assert-X64Pe $exe
-            $got = (& $exe | Out-String) -replace "`r`n", "`n"
-            $code = $LASTEXITCODE
-            if ($code -ne $c.exit -or $got -ne $c.out) { throw "$($c.src): exit $code, stdout '$got'" }
-            Copy-Item -LiteralPath $exe -Destination (Join-Path $outDir "$($c.name).exe") -Force
-            Write-Host "$($c.src): x64 PE, exit $code, output ok"
-          }
-
-      - name: Record exact recipe and result context
+      - name: Record exact package and Windows limitation
         if: always()
         shell: pwsh
+        env:
+          RATTLE_INSTALLED: ${{ steps.setup.outputs.installed }}
+          RATTLE_SHA256: ${{ steps.setup.outputs.sha256 }}
+          RATTLE_CAN_PROVE: ${{ steps.setup.outputs.can-prove }}
         run: |
-          "## Rattle Windows ready-made port" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "## Rattle Windows ready release" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- Runner: $env:ImageOS / $env:ImageVersion" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- Port source: dreman1166-maker/Rattle-Wins-11@668be66209e32bc8d992cd0a084ba65a49cc970d" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- Verified release: v0.1.0-win" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- Scope: pinned checksum, MSVC tuner, compiler startup, x64 PE output, hello and fib runtime" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- This is an unofficial Windows port, not an upstream source bootstrap." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Installed: $env:RATTLE_INSTALLED" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- SHA-256: $env:RATTLE_SHA256" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Windows proof support: $env:RATTLE_CAN_PROVE" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Scope: compiler startup, project generation, native Windows build and execution." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
