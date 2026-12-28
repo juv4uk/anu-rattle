@@ -6,7 +6,7 @@
 #[derive(Clone, Copy)]
 pub struct Options {
     /// Bytes below the stack pointer reserved for signal handling (zero on Windows).
-    pub red_zone: u32;
+    pub red_zone: u32,
     pub simplifies: bool,
     pub unrolls: bool,
     pub vectorizes: bool,
