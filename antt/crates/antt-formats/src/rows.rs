@@ -35,6 +35,11 @@ fn place(v: &Value) -> Result<usize, String> {
     Ok(v.as_u64().ok_or("not an index")? as usize)
 }
 
+fn count32(v: &Value, what: &'static str) -> Result<u32, String> {
+    let n = v.as_u64().ok_or(what)?;
+    u32::try_from(n).map_err(|_| format!("{what} out of range: {n}"))
+}
+
 fn mark(row: &Value, key: &str) -> Result<bool, String> {
     (row[key].as_bool()).ok_or_else(|| format!("a row without `{key}`"))
 }
@@ -682,7 +687,7 @@ impl Interface {
             beside_a_child: Object(v).beside_a_child()?,
             taken_at: (taken_at.map(|(spelling, it)| Ok((spelling.clone(), string(it)?))))
                 .collect::<Result<_, String>>()?,
-            takes: Object(v).takes(),
+            takes: Object(v).takes()?,
             blocks: Object(v).blocks()?,
         })
     }
@@ -740,7 +745,7 @@ pub struct Rows {
     /// each with [`Object::taken_at`]
     pub modules: Read<Vec<Read<(Module, Read<Option<String>>)>>>,
     pub beside_a_child: Read<Vec<String>>,
-    pub takes: u32,
+    pub takes: Read<u32>,
     pub blocks: Read<Vec<Block>>,
     pub lines_named: Vec<String>,
     /// whether a row names another by its stable name
@@ -802,8 +807,11 @@ impl<'v> Object<'v> {
         passes(self.0[TAKEN_AT].get(spelling))
     }
 
-    pub fn takes(self) -> u32 {
-        self.0[TAKES].as_u64().unwrap_or(0) as u32
+    pub fn takes(self) -> Result<u32, String> {
+        match self.0.get(TAKES) {
+            None | Some(Value::Null) => Ok(0),
+            Some(n) => count32(n, TAKES),
+        }
     }
 
     /// Each after those to which it has rows.
@@ -831,5 +839,21 @@ impl<'v> Object<'v> {
         };
         (any(&self.0["globals"]).flat_map(of_a_row))
             .chain(any(&self.0["derived"]).filter_map(|it| it.get("data")?.as_str()))
+    }
+}
+ 
+#[cfg(test)]
+mod takes_tests {
+    use super::{Object, Rows};
+    use serde_json::json;
+
+    #[test]
+    fn takes_rejects_values_outside_u32() {
+        assert_eq!(Object(&json!({})).takes(), Ok(0));
+        assert_eq!(Object(&json!({"takes": 7})).takes(), Ok(7));
+        assert!(Object(&json!({"takes": 4_294_967_296u64})).takes().is_err());
+
+        let rows = Rows::from(&json!({"takes": 4_294_967_296u64}));
+        assert!(rows.takes.is_err());
     }
 }
