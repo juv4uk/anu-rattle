@@ -1,4 +1,4 @@
-name: Rattle native Windows compiler
+name: Rattle Windows release (seeded bootstrap)
 on:
   push:
     branches: [main]
@@ -7,44 +7,42 @@ on:
       - "antt/**"
       - "x86-model/**"
       - ".github/workflows/rattle-windows-resume.yml"
+      - ".github/workflows/windows-compiler.yml"
+      - ".github/scripts/bootstrap_half.py"
   workflow_dispatch:
-
 permissions:
   actions: read
   contents: write
-
 concurrency:
-  group: rattle-native-windows-${{ github.ref }}
+  group: rattle-windows-release-${{ github.ref }}
   cancel-in-progress: false
-
 env:
   SOURCE_RUN_ID: "52257507250"
   SOURCE_SHA: "3d89fced19142afdd6b2d609dcb08519e71b0b5e"
-  RUSTUP_TOOLCHAIN: "1.101.0"
-
 jobs:
   bootstrap:
+    name: Build from the successful compiler seed (upstream given-compiler method)
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 190
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install stable Rust and the Linux target
+      - name: Require AVX2
+        run: grep -q avx2 /proc/cpuinfo || { echo "::error::AVX2 is required"; exit 1; }
+      - name: Install AnTT's pinned toolchain and Linux target
         working-directory: antt
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          rustup target add x86_64-unknown-linux-musl --toolchain "$RUSTUP_TOOLCHAIN"
-      - name: Check AVX2
-        run: grep -q avx2 /proc/cpuinfo || { echo "::error::AVX2 is required"; exit 1; }
-      - name: Download the previously successful compiler
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - name: Download the successful Linux compiler seed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: rattle-bootstrap-export-3d89fced19142afdd6b2d609dcb08519e71b0b5e
           run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/seed
-      - name: Restore the previous compiler as the seed
+      - name: Restore the seed compiler
         shell: bash
         run: |
           set -euo pipefail
@@ -53,211 +51,37 @@ jobs:
           test -x "$RUNNER_TEMP/seed/rattle"
           mkdir -p rattle/build
           install -m 755 "$RUNNER_TEMP/seed/rattle" rattle/build/rattle
-      - name: Bootstrap from the existing compiler (no cold build)
-        working-directory: rattle
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
-          JOBS: "4"
-          JOB_MEMORY: "2"
-        run: ./bootstrap.sh build/rattle
-      - name: Pack the new compiler and generated inputs
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -x rattle/build/rattle
-          test -x rattle/build/cargo/release/antt
-          test -s rattle/build/compiler/cli/source-hash/src/lib.rt
-          test -s rattle/build/stage2/rattle.imports
-          mkdir -p "$RUNNER_TEMP/native"
-          tar -C rattle -cf - build/rattle build/cargo/release/antt build/compiler build/stage2/rattle.imports |
-            zstd -T0 -3 -q -o "$RUNNER_TEMP/native/native-bootstrap.tar.zst"
-          sha256sum rattle/build/rattle > "$RUNNER_TEMP/native/compiler.sha256"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Run upstream given-compiler bootstrap
+        run: python3 -B .github/scripts/bootstrap_half.py given 170 .
+      - name: Publish the exact-source compiler to this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rattle-native-bootstrap-${{ github.sha }}
-          path: ${{ runner.temp }}/native/
+          name: rattle-${{ github.sha }}
+          path: rattle/build/rattle
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
+      - name: Summarize seeded bootstrap
+        if: always()
+        run: |
+          {
+            echo "## Rattle given-compiler bootstrap"
+            echo
+            echo "- Seed: run $SOURCE_RUN_ID ($SOURCE_SHA)"
+            echo "- Toolchain: antt/rust-toolchain.toml"
+            echo "- Method: upstream bootstrap_half.py given"
+            echo "- No cold source bootstrap."
+          } >> "$GITHUB_STEP_SUMMARY"
 
-  shims:
+  windows:
     needs: bootstrap
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rattle-native-bootstrap-${{ github.sha }}
-          path: ${{ runner.temp }}/bootstrap
-      - name: Generate the AnTT shims
-        shell: bash
-        run: |
-          set -euo pipefail
-          zstd -dc "$RUNNER_TEMP/bootstrap/native-bootstrap.tar.zst" | tar -C rattle -xf -
-          mkdir -p "$RUNNER_TEMP/shims"
-          bash rattle/bootstrap/image/windows/write-shims.sh rattle/build/rattle "$RUNNER_TEMP/shims"
-          cp rattle/build/stage2/rattle.imports "$RUNNER_TEMP/shims/rattle.imports"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rattle-windows-shims-${{ github.sha }}
-          path: ${{ runner.temp }}/shims/
-          if-no-files-found: error
-          retention-days: 2
-
-  dll:
-    needs: shims
-    runs-on: windows-latest
-    timeout-minutes: 120
-    env:
-      RUSTUP_TOOLCHAIN: "1.101.0"
-    steps:
-      - run: git config --global core.symlinks true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rattle-windows-shims-${{ github.sha }}
-          path: shims
-      - name: Install stable MSVC Rust
-        shell: pwsh
-        run: |
-          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
-          rustup target add x86_64-pc-windows-msvc --toolchain $env:RUSTUP_TOOLCHAIN
-      - name: Build and verify the host DLL
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & .\rattle\bootstrap\image\windows\build.ps1 -Shims "$PWD\shims\antt.shims" -Imports "$PWD\shims\rattle.imports"
-          if ($LASTEXITCODE -ne 0) { throw "DLL build failed: $LASTEXITCODE" }
-          if (-not (Test-Path 'rattle\build\windows-host\rattle_host.dll')) { throw 'rattle_host.dll missing' }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rattle-windows-host-${{ github.sha }}
-          path: rattle/build/windows-host/rattle_host.dll
-          if-no-files-found: error
-          retention-days: 2
-          compression-level: 0
-
-  exe:
-    needs: [bootstrap, dll]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rattle-native-bootstrap-${{ github.sha }}
-          path: ${{ runner.temp }}/bootstrap
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rattle-windows-host-${{ github.sha }}
-          path: ${{ runner.temp }}/windows-host
-      - name: Restore compiler inputs
-        shell: bash
-        run: |
-          set -euo pipefail
-          zstd -dc "$RUNNER_TEMP/bootstrap/native-bootstrap.tar.zst" | tar -C rattle -xf -
-          test -s "$RUNNER_TEMP/windows-host/rattle_host.dll"
-      - name: Build the Windows compiler
-        env:
-          RATTLE: ${{ github.workspace }}/rattle/build/rattle
-        run: bash rattle/bootstrap/windows.sh "$RUNNER_TEMP/windows-host/rattle_host.dll"
-      - name: Check Windows standard-library source and target rules
-        env:
-          RATTLE: ${{ github.workspace }}/rattle/build/rattle
-        run: bash rattle/tests/unproved/std_windows.sh "$RUNNER_TEMP/std-windows"
-      - name: Write the Linux reference
-        env:
-          RATTLE: ${{ github.workspace }}/rattle/build/rattle
-        run: bash rattle/tests/windows/compiler/reference.sh "$RUNNER_TEMP/reference"
-      - name: Prepare the Windows self-build sources
-        run: bash rattle/tests/windows/self-build/prepare.sh "$RUNNER_TEMP/sources"
-      - name: Collect compiler, reference and source files
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/windows-compiler"
-          mkdir -p "$out"
-          cp -a rattle/build/windows "$out/build"
-          cp -a "$RUNNER_TEMP/reference" "$out/reference"
-          cp -a "$RUNNER_TEMP/sources" "$out/sources"
-          cp rattle/docs/windows.md "$out/README-WINDOWS.md"
-          test -s "$out/build/rattle.exe"
-          test -s "$out/build/rattle_host.dll"
-          test -d "$out/build/std"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rattle-windows-compiler-${{ github.sha }}
-          path: ${{ runner.temp }}/windows-compiler/
-          if-no-files-found: error
-          retention-days: 2
-          compression-level: 0
-
-  windows-check:
-    needs: exe
-    runs-on: windows-latest
-    timeout-minutes: 240
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rattle-windows-compiler-${{ github.sha }}
-          path: built
-      - name: Compare against Linux and check planted failures
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $script = 'rattle\tests\windows\compiler\compiler_check.ps1'
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Build 'built\build' -Reference 'built\reference'
-          if ($LASTEXITCODE -ne 0) { throw "Compiler checks failed: $LASTEXITCODE" }
-          foreach ($plant in @{ byte = 2; expected = 3; claim = 6 }.GetEnumerator()) {
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Build 'built\build' -Reference 'built\reference' -Plant $plant.Key
-            if ($LASTEXITCODE -ne $plant.Value) { throw "$($plant.Key): expected $($plant.Value), got $LASTEXITCODE" }
-          }
-      - name: Build the compiler twice on Windows
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          python -B rattle\tests\windows\self-build\run.py built\build built\sources "$env:RUNNER_TEMP\self-build"
-          if ($LASTEXITCODE -ne 0) { throw "Windows self-build failed: $LASTEXITCODE" }
-          $seed = (Get-FileHash 'built\build\rattle.exe' -Algorithm SHA256).Hash
-          $first = (Get-FileHash "$env:RUNNER_TEMP\self-build\first\rattle.exe" -Algorithm SHA256).Hash
-          if ($seed -ne $first) { throw 'The Windows self-build differs from the Linux-produced seed' }
-      - name: Package the verified Windows compiler
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $package = "$env:RUNNER_TEMP\rattle-win-x64"
-          $dist = "$env:RUNNER_TEMP\dist"
-          New-Item -ItemType Directory -Force $package, $dist | Out-Null
-          Copy-Item 'built\build\*' $package -Recurse -Force
-          Copy-Item 'built\README-WINDOWS.md' "$package\README-WINDOWS.md" -Force
-          $exe = (Get-FileHash "$package\rattle.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          $dll = (Get-FileHash "$package\rattle_host.dll" -Algorithm SHA256).Hash.ToLowerInvariant()
-          @("rattle.exe $exe", "rattle_host.dll $dll") | Out-File "$package\SHA256SUMS.txt" -Encoding ascii
-          Compress-Archive -Path "$package\*" -DestinationPath "$dist\rattle-win-x64.zip" -CompressionLevel Optimal -Force
-          if (-not (Test-Path "$dist\rattle-win-x64.zip")) { throw 'Windows archive missing' }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rattle-windows-release-package-${{ github.sha }}
-          path: ${{ runner.temp }}/dist/rattle-win-x64.zip
-          if-no-files-found: error
-          retention-days: 2
-          compression-level: 0
+    uses: ./.github/workflows/windows-compiler.yml
+    permissions:
+      actions: read
+      contents: read
 
   release:
-    needs: [bootstrap, windows-check]
+    needs: [bootstrap, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -266,73 +90,85 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RUSTUP_TOOLCHAIN: "1.101.0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: rattle-native-bootstrap-${{ github.sha }}
-          path: ${{ runner.temp }}/bootstrap
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          name: rattle-${{ github.sha }}
+          path: linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: rattle-windows-release-package-${{ github.sha }}
-          path: ${{ runner.temp }}/windows-package
-      - name: Restore the Linux compiler
+          name: rattle-windows-compiler-${{ github.sha }}
+          path: windows
+      - name: Unpack the verified Windows compiler
         shell: bash
         run: |
           set -euo pipefail
-          zstd -dc "$RUNNER_TEMP/bootstrap/native-bootstrap.tar.zst" | tar -C rattle -xf -
-          test -x rattle/build/rattle
-          test -s "$RUNNER_TEMP/windows-package/rattle-win-x64.zip"
-      - name: Install stable Rust for release notices
+          tar -C windows -xzf windows/compiler.tar.gz
+          test -s linux/rattle
+          test -s windows/build/rattle.exe
+          test -s windows/build/rattle_host.dll
+      - name: Package the Windows compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = "$env:RUNNER_TEMP\rattle-win-x64"
+          $dist = "$env:RUNNER_TEMP\dist"
+          New-Item -ItemType Directory -Force $package, $dist | Out-Null
+          Copy-Item 'windows\build\*' $package -Recurse -Force
+          Copy-Item 'rattle\docs\windows.md' "$package\README-WINDOWS.md"
+          $exe = (Get-FileHash "$package\rattle.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $dll = (Get-FileHash "$package\rattle_host.dll" -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("rattle.exe $exe", "rattle_host.dll $dll") | Out-File "$package\SHA256SUMS.txt" -Encoding ascii
+          Compress-Archive -Path "$package\*" -DestinationPath "$dist\rattle-win-x64.zip" -CompressionLevel Optimal -Force
+      - name: Install AnTT's pinned toolchain for notices
         working-directory: antt
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          rustup target add x86_64-unknown-linux-musl --toolchain "$RUSTUP_TOOLCHAIN"
-      - name: Collect third-party notices
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - name: Collect licenses and third-party notices
         run: |
           bash rattle/bootstrap/notices.sh
           tar -C rattle/build/notices -czf "$RUNNER_TEMP/notices.tar.gz" .
-      - name: Prepare the Linux and Windows release assets
+      - name: Prepare same-source release assets
         shell: bash
         run: |
           set -euo pipefail
-          release="$RUNNER_TEMP/release"
-          mkdir -p "$release"
-          install -m 755 rattle/build/rattle "$release/rattle"
-          cp "$RUNNER_TEMP/windows-package/rattle-win-x64.zip" "$release/"
-          cp "$RUNNER_TEMP/notices.tar.gz" "$release/"
-          (cd "$release" && sha256sum rattle rattle-win-x64.zip > SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/release"
+          install -m 755 linux/rattle "$RUNNER_TEMP/release/rattle"
+          cp "$RUNNER_TEMP/dist/rattle-win-x64.zip" "$RUNNER_TEMP/release/"
+          cp "$RUNNER_TEMP/notices.tar.gz" "$RUNNER_TEMP/release/"
+          (cd "$RUNNER_TEMP/release" && sha256sum rattle rattle-win-x64.zip > SHA256SUMS)
           {
             echo "source_commit=$GITHUB_SHA"
             echo "seed_source_commit=$SOURCE_SHA"
             echo "seed_workflow_run=$SOURCE_RUN_ID"
-            echo "bootstrap=given-compiler; bootstrap.sh build/rattle"
-            echo "toolchain=$RUSTUP_TOOLCHAIN"
-            echo "windows_tests=linux-reference+planted-failures+self-build-twice"
+            echo "bootstrap=upstream given-compiler bootstrap_half.py"
+            echo "rust_toolchain=$(cd antt && rustc --version)"
+            echo "windows_tests=Linux-reference+planted-failures+self-build-twice"
             echo "windows_target=x86_64-pc-windows-msvc"
             echo "linux_target=x86_64-unknown-linux-musl"
-          } > "$release/BUILD-INFO.txt"
+          } > "$RUNNER_TEMP/release/BUILD-INFO.txt"
           {
             echo "Draft release for source commit $GITHUB_SHA."
             echo
             echo "Contains Linux x86-64 and native Windows x86-64 compilers built from the same source commit."
             echo
-            echo "Linux bootstrap used the previously successful seed from run $SOURCE_RUN_ID with bootstrap.sh build/rattle; a cold source bootstrap was not run."
+            echo "Linux compiler updated from the previously successful seed (run $SOURCE_RUN_ID) with the upstream given-compiler bootstrap; no cold source bootstrap."
             echo
-            echo "Windows compiler validation includes Linux reference comparison, planted-failure checks, and two consecutive Windows self-builds."
+            echo "Windows validation compared outputs against Linux, detected planted failures, and completed two byte-identical self-builds."
             echo
-            echo "On Windows keep rattle.exe and rattle_host.dll together; extract rattle-win-x64.zip and read README-WINDOWS.md."
+            echo "Keep rattle.exe and rattle_host.dll together. Extract rattle-win-x64.zip and read README-WINDOWS.md."
           } > "$RUNNER_TEMP/release-notes.md"
-      - name: Create the draft release
+      - name: Publish one draft release for both platforms
         shell: bash
         run: |
           set -euo pipefail
           tag="rattle-${GITHUB_SHA:0:9}"
           if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
-            echo "::error::draft or release $tag already exists; refusing to replace it"
+            echo "::error::release $tag already exists; refusing to replace it"
             exit 1
           fi
           gh release create "$tag" --repo "$GH_REPO" --draft --target "$GITHUB_SHA" \
