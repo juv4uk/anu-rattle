@@ -226,7 +226,7 @@ build_image() {
   cp build/stage2/{antt.shims,rattle.imports} $workspace
   env -i -C ../antt PATH="$PATH" HOME="$HOME" ${CARGO_HOME:+"CARGO_HOME=$CARGO_HOME"} ${RUSTUP_HOME:+"RUSTUP_HOME=$RUSTUP_HOME"} \
     RUSTFLAGS="$RUSTFLAGS" RUSTC_WRAPPER="$RUSTC_WRAPPER" \
-    cargo rustc --release --offline --target $musl --target-dir "$CARGO_TARGET_DIR" \
+    cargo rustc --release --target $musl --target-dir "$CARGO_TARGET_DIR" \
     --manifest-path "$PWD/$workspace/Cargo.toml" --bin image -- -Lnative=. -Clink-arg=--build-id=sha1
   require_same_crates $workspace/Cargo.lock
 }
