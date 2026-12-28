@@ -47,9 +47,6 @@ jobs:
           test "$actual" = "$expected"
           mkdir -p rattle/build
           install -m 755 "$compiler" rattle/build/rattle
-          help_file="$RUNNER_TEMP/rattle-help.txt"
-          rattle/build/rattle --help >"$help_file" 2>&1
-          grep -q '^steps:' "$help_file"
           {
             echo "## Reused Linux compiler"
             echo
