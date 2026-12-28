@@ -11,7 +11,9 @@ permissions:
 
 env:
   REV: c735baaf8030a3118e87fad207e5935c9be24013
-  RUN: "51244830539"
+  BUILD_REV: 4fbd6da5f08c2cc8202e00eb9a3cefc7cdaa10c8
+  RUN: "51685861670"
+  ARTIFACT: rattle-4fbd6da5f08c2cc8202e00eb9a3cefc7cdaa10c8
   SHA256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
   TAG: rattle-c735baaf8
 
@@ -38,7 +40,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "rattle-$REV" -D "$RUNNER_TEMP/out"
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D "$RUNNER_TEMP/out"
           cd "$RUNNER_TEMP/out"
           echo "$SHA256  rattle" | sha256sum --check --strict
           echo "$SHA256  rattle" > SHA256SUMS
@@ -73,7 +75,7 @@ jobs:
           Rattle, Copyright 2026 Anthropic PBC, Apache License 2.0. Source: https://github.com/anthropics/rattle
 
           Бінарник для x86-64 Linux зібрано з ревізії $REV власним конвеєром цього форка
-          (run https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN, стадії 4 і 5 збіглися побайтово).
+          (build workflow commit $BUILD_REV; pinned source $REV; stages 4 and 5 matched byte-for-byte).
           Сам компілятор формально не перевірений; upstream називає його research preview без аудиту безпеки.
 
           Ліцензії та notices усього, що входить у бінарник: notices.tar.gz. SHA-256: $SHA256
