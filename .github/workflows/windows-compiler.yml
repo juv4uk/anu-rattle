@@ -74,6 +74,7 @@ jobs:
         with:
           name: rattle-windows-host-source-${{ github.sha }}
           path: ${{ runner.temp }}/windows-host-source/
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 2
 
