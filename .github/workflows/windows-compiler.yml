@@ -1,4 +1,4 @@
-name: Rattle native Windows compiler (upstream recipe)
+name: Rattle native Windows compiler (source recipe)
 on:
   workflow_call:
 permissions:
@@ -9,9 +9,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   shims:
-    name: Generate AnTT host shims
+    name: Generate AnTT shims and Windows-safe source payload
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -22,6 +22,7 @@ jobs:
           path: rattle/build
       - name: Check the compiler and CPU
         run: |
+          set -euo pipefail
           test -x rattle/build/rattle
           grep -q avx2 /proc/cpuinfo || { echo "::error::AVX2 is required"; exit 1; }
       - name: Write the shims
@@ -32,6 +33,47 @@ jobs:
           path: ${{ runner.temp }}/shims/antt.shims
           if-no-files-found: error
           retention-days: 2
+      - name: Prepare the Windows host source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/windows-host-source"
+          mkdir -p "$payload/antt" "$payload/rattle/bootstrap/image" "$payload/rattle/compiler"
+          cp -aL antt/crates antt/kernels antt/tools/agda2antt "$payload/antt/"
+          cp -aL antt/Cargo.toml antt/Cargo.lock antt/rust-toolchain.toml "$payload/antt/"
+          if [ -f antt/rustfmt.toml ]; then cp -aL antt/rustfmt.toml "$payload/antt/"; fi
+          cp -aL rattle/bootstrap/image/windows "$payload/rattle/bootstrap/image/"
+          cp -aL rattle/bootstrap/image/allocator.rs "$payload/rattle/bootstrap/image/"
+          cp -aL rattle/compiler/antt-facade "$payload/rattle/compiler/"
+          # Win32 reserves CON even with an extension. Rename only this temporary build copy,
+          # and point the Rust module at the identical source under its Windows-safe name.
+          mv "$payload/antt/crates/antt-refiner/src/con.rs" "$payload/antt/crates/antt-refiner/src/con_win.rs"
+          export SOURCE_ROOT="$payload"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          lib = Path(os.environ["SOURCE_ROOT"]) / "antt/crates/antt-refiner/src/lib.rs"
+          text = lib.read_text(encoding="utf-8")
+          if text.count("mod con;") != 1:
+              raise SystemExit("expected exactly one mod con; in antt-refiner/src/lib.rs")
+          lib.write_text(text.replace("mod con;", '#[path = "con_win.rs"]\\nmod con;', 1), encoding="utf-8")
+          PY
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          root = Path(os.environ["SOURCE_ROOT"])
+          reserved = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?$", re.I)
+          bad = [str(p.relative_to(root)) for p in root.rglob("*") if reserved.match(p.name)]
+          if bad:
+              raise SystemExit("Windows-reserved paths remain: " + ", ".join(bad))
+          print("Windows-safe AnTT source payload prepared")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rattle-windows-host-source-${{ github.sha }}
+          path: ${{ runner.temp }}/windows-host-source/
+          if-no-files-found: error
+          retention-days: 2
 
   dll:
     needs: shims
@@ -39,28 +81,33 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
-      - name: Keep repository symlinks
-        run: git config --global core.symlinks true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: rattle-windows-shims-${{ github.sha }}
           path: shims
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rattle-windows-host-source-${{ github.sha }}
+          path: source
       - name: Build and test the DLL with the pinned toolchain
         shell: powershell
-        run: rattle\bootstrap\image\windows\build.ps1 -Shims "$PWD\shims\antt.shims"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Join-Path $PWD.Path 'source\rattle\bootstrap\image\windows\build.ps1'
+          $antt = Join-Path $PWD.Path 'source\antt'
+          $work = Join-Path $PWD.Path 'source\rattle\build\windows-host'
+          & $script -Shims (Join-Path $PWD.Path 'shims\antt.shims') -Antt $antt -Work $work
+          if ($LASTEXITCODE -ne 0) { throw "Windows AnTT host build failed: $LASTEXITCODE" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rattle-windows-rust-half-${{ github.sha }}
-          path: rattle/build/windows-host/rattle_host.dll
+          path: source/rattle/build/windows-host/rattle_host.dll
           if-no-files-found: error
           retention-days: 2
 
   exe:
     needs: dll
-    name: Cross-build rattle.exe on Linux
+    name: Cross-build this repository's rattle.exe on Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -78,7 +125,7 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
-      - name: Build AnTT and regenerate the compiler source inputs
+      - name: Build AnTT and regenerate this source tree's compiler inputs
         working-directory: rattle
         run: |
           set -euo pipefail
@@ -89,7 +136,7 @@ jobs:
         with:
           name: rattle-windows-rust-half-${{ github.sha }}
           path: dll
-      - name: Build the native Windows compiler
+      - name: Build this repository's native Windows compiler
         run: bash rattle/bootstrap/windows.sh "$PWD/dll/rattle_host.dll"
       - name: Write Linux reference outputs
         run: bash rattle/tests/windows/compiler/reference.sh "$RUNNER_TEMP/out/reference"
@@ -110,7 +157,7 @@ jobs:
 
   check:
     needs: exe
-    name: Verify the Windows compiler
+    name: Verify this repository's Windows compiler
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -141,7 +188,7 @@ jobs:
 
   again:
     needs: exe
-    name: Self-build twice on Windows
+    name: Self-build this repository's Windows compiler twice
     runs-on: windows-latest
     timeout-minutes: 240
     steps:

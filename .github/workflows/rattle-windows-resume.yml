@@ -1,4 +1,4 @@
-name: Rattle Windows release (seeded bootstrap)
+name: Rattle Windows release (source bootstrap)
 on:
   push:
     branches: [main]
@@ -16,12 +16,9 @@ permissions:
 concurrency:
   group: rattle-windows-release-${{ github.ref }}
   cancel-in-progress: false
-env:
-  SOURCE_RUN_ID: "52257507250"
-  SOURCE_SHA: "3d89fced19142afdd6b2d609dcb08519e71b0b5e"
 jobs:
   bootstrap:
-    name: Build from the successful compiler seed (upstream given-compiler method)
+    name: Bootstrap this repository's compiler from its own sources
     runs-on: ubuntu-24.04
     timeout-minutes: 190
     steps:
@@ -35,25 +32,26 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
-      - name: Download the successful Linux compiler seed
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Install a current, checksum-pinned bootstrap compiler
+        id: seed
+        uses: rattle-foundation/setup-rattle@cc31103846592a0e0d3363a02303feeed3b159cc
         with:
-          name: rattle-bootstrap-export-3d89fced19142afdd6b2d609dcb08519e71b0b5e
-          run-id: ${{ env.SOURCE_RUN_ID }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/seed
-      - name: Restore the seed compiler
+          version: "0.1.0-preview.4"
+          sha256: "28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
+          summary: true
+      - name: Place the bootstrap compiler where the source build expects it
         shell: bash
         run: |
           set -euo pipefail
-          zstd -dc "$RUNNER_TEMP/seed/rattle-bootstrap-export.tar.zst" | tar -C "$RUNNER_TEMP/seed" -xf -
-          grep -Fx "source_commit=$SOURCE_SHA" "$RUNNER_TEMP/seed/BUILD-INFO.txt"
-          test -x "$RUNNER_TEMP/seed/rattle"
+          compiler="$(command -v rattle)"
+          test -x "$compiler"
           mkdir -p rattle/build
-          install -m 755 "$RUNNER_TEMP/seed/rattle" rattle/build/rattle
-      - name: Run upstream given-compiler bootstrap
+          install -m 755 "$compiler" rattle/build/rattle
+          rattle/build/rattle --help >/dev/null
+          echo "Bootstrap compiler: $("$compiler" --version 2>&1 | head -n 1)"
+      - name: Run the source bootstrap with the current seed
         run: python3 -B .github/scripts/bootstrap_half.py given 170 .
-      - name: Publish the exact-source compiler to this run
+      - name: Publish this repository's compiler
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rattle-${{ github.sha }}
@@ -61,16 +59,17 @@ jobs:
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
-      - name: Summarize seeded bootstrap
+      - name: Summarize the source bootstrap
         if: always()
         run: |
           {
-            echo "## Rattle given-compiler bootstrap"
+            echo "## Rattle source bootstrap"
             echo
-            echo "- Seed: run $SOURCE_RUN_ID ($SOURCE_SHA)"
-            echo "- Toolchain: antt/rust-toolchain.toml"
+            echo "- Repository commit: $GITHUB_SHA"
+            echo "- Bootstrap release: Rattle 0.1.0-preview.4"
+            echo "- Bootstrap SHA-256: 28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
             echo "- Method: upstream bootstrap_half.py given"
-            echo "- No cold source bootstrap."
+            echo "- Output: this repository's rattle/build/rattle"
           } >> "$GITHUB_STEP_SUMMARY"
 
   windows:
@@ -143,9 +142,8 @@ jobs:
           (cd "$RUNNER_TEMP/release" && sha256sum rattle rattle-win-x64.zip > SHA256SUMS)
           {
             echo "source_commit=$GITHUB_SHA"
-            echo "seed_source_commit=$SOURCE_SHA"
-            echo "seed_workflow_run=$SOURCE_RUN_ID"
-            echo "bootstrap=upstream given-compiler bootstrap_half.py"
+            echo "bootstrap_release=Rattle 0.1.0-preview.4"
+            echo "bootstrap_sha256=28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
             echo "rust_toolchain=$(cd antt && rustc --version)"
             echo "windows_tests=Linux-reference+planted-failures+self-build-twice"
             echo "windows_target=x86_64-pc-windows-msvc"
@@ -154,9 +152,9 @@ jobs:
           {
             echo "Draft release for source commit $GITHUB_SHA."
             echo
-            echo "Contains Linux x86-64 and native Windows x86-64 compilers built from the same source commit."
+            echo "Contains Linux x86-64 and native Windows x86-64 compilers built from this repository's sources."
             echo
-            echo "Linux compiler updated from the previously successful seed (run $SOURCE_RUN_ID) with the upstream given-compiler bootstrap; no cold source bootstrap."
+            echo "The Windows DLL is built from this repository's AnTT source tree; rattle.exe is compiled from this repository's Rattle sources."
             echo
             echo "Windows validation compared outputs against Linux, detected planted failures, and completed two byte-identical self-builds."
             echo
