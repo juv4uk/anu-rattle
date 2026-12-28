@@ -3,14 +3,6 @@
 name: Rattle bootstrap and Windows full build
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/rattle-bootstrap.yml"
-      - ".github/scripts/bootstrap_half.py"
-      - "rattle/**"
-      - "antt/**"
-      - "x86-model/**"
   workflow_dispatch:
 
 permissions:
