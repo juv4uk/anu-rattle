@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# Linux x86-64 bootstrap, split before stage 2 to fit standard hosted runners.
-name: Rattle bootstrap
+# Cold Linux bootstrap followed by a native Windows Stage-1/Stage-2 build.
+name: Rattle bootstrap and Windows full build
 
 on:
   push:
@@ -19,15 +19,16 @@ permissions:
 env:
   JOBS: "4"
   JOB_MEMORY: "2"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   first:
-    name: Stages 0–1 (AnTT and bootstrap compiler)
+    name: Cold stages 0–1 (AnTT and bootstrap compiler)
     runs-on: ubuntu-24.04
     timeout-minutes: 358
     steps:
       - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -40,33 +41,30 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
 
-      - name: Build stages 0 and 1
+      - name: Build stages 0 and 1 from source
         run: python3 -B .github/scripts/bootstrap_half.py first 340
 
-      - name: Pack stage 1 and Cargo downloads
+      - name: Pack only the in-progress stage output
         run: |
-          tar -C ~/.cargo -cf - registry | zstd -T0 -3 -q -o crates.tar.zst
           tar -C rattle --exclude=build/stage1/antt-cache --exclude=build/stage1/bootstrap.work -cf - build | zstd -T0 -3 -q -o stage1.tar.zst
 
-      - name: Publish intermediate stage
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Hand off stage 1 to the next job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rattle-stage1-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            crates.tar.zst
-            stage1.tar.zst
+          path: stage1.tar.zst
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
 
   second:
-    name: Stages 2–5 (self-hosted compiler and fixed-point check)
+    name: Cold stages 2–5 (self-hosted compiler and fixed-point check)
     needs: first
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -79,27 +77,28 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
 
-      - name: Download intermediate stage
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download the in-progress stage output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: rattle-stage1-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Restore stage 1 and Cargo downloads
+      - name: Restore stage 1 output (not a reusable cache)
         run: |
-          mkdir -p ~/.cargo
-          zstd -dc crates.tar.zst | tar -C ~/.cargo -xf -
           zstd -dc stage1.tar.zst | tar -C rattle -xf -
-          rm crates.tar.zst stage1.tar.zst
+          rm stage1.tar.zst
 
-      - name: Build stages 2 through 5
+      - name: Build stages 2 through 5 without a Cargo registry cache
         run: python3 -B .github/scripts/bootstrap_half.py second 170
 
-      - name: Prepare compiler and checksum
+      - name: Prepare compiler, generated sources, and checksums
         run: |
+          set -euo pipefail
           test -s rattle/build/rattle
           test -x rattle/build/rattle
-          mkdir -p dist
+          mkdir -p dist windows-export/build
           install -m 755 rattle/build/rattle dist/rattle
+          cp -a rattle/build/compiler windows-export/build/compiler
+          install -m 755 rattle/build/rattle windows-export/rattle
           sha256sum dist/rattle | tee dist/SHA256SUMS
           {
             echo "repository=$GITHUB_REPOSITORY"
@@ -107,11 +106,17 @@ jobs:
             echo "target=x86_64-unknown-linux-musl"
             echo "toolchain=nightly-2026-08-15"
             echo "bootstrap=stages-4-and-5-byte-identical"
+            echo "cache=disabled; Cargo dependencies fetched from the network"
             echo "trust_note=the resulting compiler itself is not formally verified"
           } > dist/BUILD-INFO.txt
+          {
+            echo "source_commit=$GITHUB_SHA"
+            echo "compiler_sha256=$(sha256sum windows-export/rattle | cut -d' ' -f1)"
+          } > windows-export/BUILD-INFO.txt
+          tar -C windows-export -cf - . | zstd -T0 -3 -q -o rattle-bootstrap-export.tar.zst
 
-      - name: Publish compiler artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Publish Linux compiler
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rattle-${{ github.sha }}
           path: dist/
@@ -119,18 +124,301 @@ jobs:
           retention-days: 30
           compression-level: 0
 
-      - name: Write build summary
+      - name: Publish generated sources for the Windows build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rattle-bootstrap-export-${{ github.sha }}
+          path: rattle-bootstrap-export.tar.zst
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+      - name: Write Linux bootstrap summary
         run: |
           {
-            echo "## Rattle compiler published"
+            echo "## Rattle cold bootstrap"
             echo
             echo "- Source commit: `$GITHUB_SHA`"
             echo "- Target: `x86_64-unknown-linux-musl`"
-            echo "- Stages 4 and 5: byte-for-byte identical (bootstrap check passed)"
-            echo "- Artifact: `rattle-$GITHUB_SHA` (30-day retention)"
+            echo "- Stages 4 and 5: byte-for-byte identical"
+            echo "- Cargo registry cache: disabled"
             echo "- SHA-256:"
             echo
             echo "```text"
             cat dist/SHA256SUMS
             echo "```"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  windows_inputs:
+    name: Prepare clean Windows build inputs and AnTT bridge
+    needs: second
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Check out the source tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check out the pinned Windows port recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dreman1166-maker/Rattle-Wins-11
+          ref: 668be66209e32bc8d992cd0a084ba65a49cc970d
+          path: windows-port
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download the compiler built in this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rattle-bootstrap-export-${{ github.sha }}
+          path: ${{ runner.temp }}/bootstrap-export-archive
+
+      - name: Unpack the current-run compiler and generated sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bootstrap-export"
+          zstd -dc "$RUNNER_TEMP/bootstrap-export-archive/rattle-bootstrap-export.tar.zst" | tar -C "$RUNNER_TEMP/bootstrap-export" -xf -
+
+      - name: Install the pinned Rust toolchain and Windows target
+        working-directory: antt
+        run: |
+          rustup toolchain install nightly-2026-08-15 --profile minimal
+          rustup target add x86_64-pc-windows-msvc --toolchain nightly-2026-08-15
+
+      - name: Build the Windows AnTT bridge from source, without Cargo offline mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i 's/--release --offline --lib/--release --lib/' windows-port/bridge/antt-win/build.sh
+          SRC="$GITHUB_WORKSPACE" \
+          WORK="$RUNNER_TEMP/antt-win-work" \
+          OUT="$RUNNER_TEMP/antt-win-out" \
+            bash windows-port/bridge/antt-win/build.sh
+
+      - name: Export the compiler tree, library interfaces, and Linux MIR reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          COMPILER="$RUNNER_TEMP/bootstrap-export/rattle"
+          TREE="$RUNNER_TEMP/windows-tree"
+          REF="$RUNNER_TEMP/windows-ref"
+          LIB="$TREE/lib"
+          mkdir -p "$TREE/compiler" "$TREE/library" "$TREE/build" "$LIB" "$REF"
+
+          cp -aL rattle/compiler "$TREE/compiler"
+          cp -aL rattle/library "$TREE/library"
+          cp -aL "$RUNNER_TEMP/bootstrap-export/build/compiler" "$TREE/build/compiler"
+
+          LIBRARIES="core,os,access,heap,global,alloc,std"
+          build_library() {
+            crate="$1"
+            shift
+            args=()
+            for dep in "$@"; do
+              args+=(--interface "$LIB/$dep.rti" --codegen-interface "$LIB/$dep.rtc")
+            done
+            "$COMPILER" interface --library-crates "$LIBRARIES" --crate-name "$crate" --output "$LIB/$crate.rti" "${args[@]}" "$TREE/library/$crate/src/lib.rt"
+            "$COMPILER" codegen-interface --library-crates "$LIBRARIES" --crate-name "$crate" --output "$LIB/$crate.rtc" "${args[@]}" "$TREE/library/$crate/src/lib.rt"
+          }
+
+          build_library core
+          build_library os core
+          build_library access core os
+          build_library global core
+          build_library heap core access os
+          build_library alloc core global
+          build_library std core access alloc global heap os
+
+          python windows-port/stage1/selflower.py "$COMPILER" "$TREE" "$REF" --jobs 8
+
+          python - "$TREE" "$REF/order.txt" <<'PY'
+          import os
+          import re
+          import sys
+
+          tree, output = sys.argv[1:]
+          seen = set()
+          order = []
+
+          def dependencies(crate):
+              with open(os.path.join(tree, crate.split(":")[0], "BUILD.bazel"), encoding="utf-8") as source:
+                  found = re.findall(r'^ *(?:deps = \\[)?"//([^"]*)', source.read(), re.M)
+              return ([] if crate == "library/core" else ["library/core"]) + found
+
+          def visit(crate):
+              seen.add(crate)
+              for dependency in dependencies(crate):
+                  if dependency not in seen:
+                      visit(dependency)
+              order.append(crate)
+
+          visit("compiler/cli/rattle")
+          with open(output, "w", encoding="utf-8", newline="\\n") as target:
+              target.write("\\n".join(order) + "\\n")
+          PY
+
+          mkdir -p "$RUNNER_TEMP/windows-inputs/bridge"
+          cp -a "$TREE" "$RUNNER_TEMP/windows-inputs/TREE"
+          cp -a "$REF" "$RUNNER_TEMP/windows-inputs/REF"
+          cp "$RUNNER_TEMP/antt-win-out/antt_bridge.lib" "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib"
+          cp "$RUNNER_TEMP/antt-win-out/native-static-libs.txt" "$RUNNER_TEMP/windows-inputs/bridge/native-static-libs.txt"
+          sha256sum "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib" > "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib.sha256"
+          cp windows-port/bridge/antt-win/antt.shims "$RUNNER_TEMP/windows-inputs/bridge/antt.shims"
+          {
+            echo "source_commit=$GITHUB_SHA"
+            echo "windows_port_commit=668be66209e32bc8d992cd0a084ba65a49cc970d"
+            echo "compiler_sha256=$(sha256sum "$COMPILER" | cut -d' ' -f1)"
+            echo "bridge_sha256=$(sha256sum "$RUNNER_TEMP/windows-inputs/bridge/antt_bridge.lib" | cut -d' ' -f1)"
+            echo "mir_crates=$(find "$REF" -maxdepth 1 -name '*.mir' | wc -l)"
+            echo "cache=disabled"
+          } > "$RUNNER_TEMP/windows-inputs/BUILD-INFO.txt"
+
+      - name: Publish the cold Windows inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rattle-windows-inputs-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/windows-inputs/TREE/
+            ${{ runner.temp }}/windows-inputs/REF/
+            ${{ runner.temp }}/windows-inputs/bridge/
+            ${{ runner.temp }}/windows-inputs/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  windows:
+    name: Native Windows Stage-1, Stage-2, and test suites
+    needs: windows_inputs
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Check out the pinned Windows port recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dreman1166-maker/Rattle-Wins-11
+          ref: 668be66209e32bc8d992cd0a084ba65a49cc970d
+          path: Rattle-Wins-11
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download clean Windows build inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rattle-windows-inputs-${{ github.sha }}
+          path: inputs
+
+      - name: Verify bridge and input files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($p in 'inputs/TREE/compiler/cli/rattle/BUILD.bazel', 'inputs/REF/rattle.mir', 'inputs/REF/order.txt', 'inputs/bridge/antt_bridge.lib', 'inputs/bridge/antt.shims') {
+            if (-not (Test-Path -LiteralPath $p)) { throw "missing $p" }
+          }
+          $expected = (Get-Content 'inputs/bridge/antt_bridge.lib.sha256').Trim().Split(' ')[0]
+          $actual = (Get-FileHash 'inputs/bridge/antt_bridge.lib' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw 'AnTT bridge checksum mismatch' }
+          Get-Content inputs/BUILD-INFO.txt | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Build the native Windows Stage-1 compiler from Linux MIR
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mir = (Resolve-Path '../inputs/REF/rattle.mir').Path
+          $order = '@' + (Resolve-Path '../inputs/REF/order.txt').Path
+          $shims = (Resolve-Path 'bridge/antt-win/antt.shims').Path
+          $lib = (Resolve-Path '../inputs/bridge/antt_bridge.lib').Path
+          python stage1/build.py --portable --shims $shims --link $lib rattle $mir out/stage1/rattle $order
+          if ($LASTEXITCODE -ne 0) { throw "Stage-1 compiler build failed: $LASTEXITCODE" }
+          if (-not (Test-Path 'out/stage1/rattle/rattle.exe')) { throw 'Stage-1 compiler was not produced' }
+
+      - name: Rebuild the compiler with itself (Stage-2)
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python stage2/selfhost.py --portable out/stage1/rattle/rattle.exe ../inputs/TREE ../inputs/LOW out/stage2 ../inputs/bridge/antt_bridge.lib
+          if ($LASTEXITCODE -ne 0) { throw "Stage-2 self-host build failed: $LASTEXITCODE" }
+          if (-not (Test-Path 'out/stage2/rattle/rattle.exe')) { throw 'Stage-2 compiler was not produced' }
+          if (-not (Test-Path 'out/stage2/bootstrap/bootstrap.exe')) { throw 'Stage-2 bootstrap compiler was not produced' }
+
+      - name: Compare all compiler lowering outputs against Linux
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python stage1/compare.py ../inputs/REF ../inputs/LOW
+          if ($LASTEXITCODE -ne 0) { throw 'Windows and Linux lowering outputs differ' }
+          $one = (Get-FileHash 'out/stage1/rattle/rattle.exe' -Algorithm SHA256).Hash
+          $two = (Get-FileHash 'out/stage2/rattle/rattle.exe' -Algorithm SHA256).Hash
+          if ($one -ne $two) { throw 'Stage-1 and Stage-2 compiler binaries are not byte-identical' }
+          Write-Host "Stage-1 and Stage-2 SHA-256: $one"
+
+      - name: Run native compiler tests (m1–m4 and multicrate)
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tests/run_native.py --jobs 4 out/stage2/rattle/rattle.exe ../inputs/TREE/lib
+          if ($LASTEXITCODE -ne 0) { throw 'Native compiler test suite failed' }
+
+      - name: Run fast C-generation tests
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tests/run_fast.py --portable
+          if ($LASTEXITCODE -ne 0) { throw 'Fast backend test suite failed' }
+
+      - name: Package the cold Windows compiler outputs
+        if: success()
+        working-directory: Rattle-Wins-11
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item out/stage1/rattle/rattle.exe dist/rattle-stage1.exe
+          Copy-Item out/stage2/rattle/rattle.exe dist/rattle-stage2.exe
+          Copy-Item out/stage2/bootstrap/bootstrap.exe dist/bootstrap-stage2.exe
+          $stage1 = (Get-FileHash dist/rattle-stage1.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $stage2 = (Get-FileHash dist/rattle-stage2.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $bootstrap = (Get-FileHash dist/bootstrap-stage2.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "rattle-stage1.exe $stage1" | Out-File dist/SHA256SUMS.txt
+          "rattle-stage2.exe $stage2" | Out-File dist/SHA256SUMS.txt -Append
+          "bootstrap-stage2.exe $bootstrap" | Out-File dist/SHA256SUMS.txt -Append
+          @(
+            "source_commit=${{ github.sha }}"
+            "windows_port_commit=668be66209e32bc8d992cd0a084ba65a49cc970d"
+            "windows_runner=$env:ImageOS / $env:ImageVersion"
+            "cache=disabled"
+            "stage1_stage2_identical=$([string]($stage1 -eq $stage2))"
+          ) | Out-File dist/BUILD-INFO.txt
+
+      - name: Publish Windows compiler artifacts
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rattle-windows-stage2-${{ github.sha }}
+          path: Rattle-Wins-11/dist/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Write Windows full-build summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## Rattle Windows full build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Source commit: ${{ github.sha }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Stage-1, Stage-2, self-host and test suites run on a fresh Windows runner" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- No Actions/Cargo dependency cache restored" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
