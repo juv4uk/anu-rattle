@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: rattle-cold-bootstrap
+  cancel-in-progress: true
+
 env:
   JOBS: "4"
   JOB_MEMORY: "2"
@@ -210,11 +214,11 @@ jobs:
           TREE="$RUNNER_TEMP/windows-tree"
           REF="$RUNNER_TEMP/windows-ref"
           LIB="$TREE/lib"
-          mkdir -p "$TREE/compiler" "$TREE/library" "$TREE/build" "$LIB" "$REF"
+          mkdir -p "$TREE" "$TREE/build" "$LIB" "$REF"
 
-          cp -aL rattle/compiler "$TREE/compiler"
-          cp -aL rattle/library "$TREE/library"
-          cp -aL "$RUNNER_TEMP/bootstrap-export/build/compiler" "$TREE/build/compiler"
+          cp -aL rattle/compiler "$TREE/"
+          cp -aL rattle/library "$TREE/"
+          cp -aL "$RUNNER_TEMP/bootstrap-export/build/compiler" "$TREE/build/"
 
           LIBRARIES="core,os,access,heap,global,alloc,std"
           build_library() {
@@ -249,7 +253,7 @@ jobs:
 
           def dependencies(crate):
               with open(os.path.join(tree, crate.split(":")[0], "BUILD.bazel"), encoding="utf-8") as source:
-                  found = re.findall(r'^ *(?:deps = \\[)?"//([^"]*)', source.read(), re.M)
+                  found = re.findall(r'^ *(?:deps = \[)?"//([^"]*)', source.read(), re.M)
               return ([] if crate == "library/core" else ["library/core"]) + found
 
           def visit(crate):
@@ -260,8 +264,8 @@ jobs:
               order.append(crate)
 
           visit("compiler/cli/rattle")
-          with open(output, "w", encoding="utf-8", newline="\\n") as target:
-              target.write("\\n".join(order) + "\\n")
+          with open(output, "w", encoding="utf-8", newline="\n") as target:
+              target.write("\n".join(order) + "\n")
           PY
 
           mkdir -p "$RUNNER_TEMP/windows-inputs/bridge"
