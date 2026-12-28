@@ -126,7 +126,7 @@ jobs:
           name: rattle-bootstrap-export-${{ github.sha }}
           path: rattle-bootstrap-export.tar.zst
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 30
           compression-level: 0
 
       - name: Write Linux bootstrap summary
@@ -182,17 +182,35 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bootstrap-export"
           zstd -dc "$RUNNER_TEMP/bootstrap-export-archive/rattle-bootstrap-export.tar.zst" | tar -C "$RUNNER_TEMP/bootstrap-export" -xf -
 
-      - name: Install the pinned Rust toolchain and Windows target
+      - name: Install stable Rust 1.101.0 and the Windows target
         working-directory: antt
         run: |
-          rustup toolchain install nightly-2026-08-15 --profile minimal
-          rustup target add x86_64-pc-windows-msvc --toolchain nightly-2026-08-15
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.101.0
 
-      - name: Build the Windows AnTT bridge from source, without Cargo offline mode
+      - name: Build the Windows AnTT bridge with stable Cargo and the runner linker
         shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.101.0
         run: |
           set -euo pipefail
-          sed -i 's/--release --offline --lib/--release --lib/' windows-port/bridge/antt-win/build.sh
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("windows-port/bridge/antt-win/build.sh")
+          source = path.read_text()
+          old_toolchain = "TOOLCHAIN=nightly-2026-08-15"
+          if source.count(old_toolchain) != 1:
+              raise SystemExit("unexpected bridge toolchain declaration")
+          source = source.replace(old_toolchain, "TOOLCHAIN=1.101.0", 1)
+          start = source.find("HOST=(-Zhost-config")
+          end = source.find("\n\n# 3.", start)
+          if start < 0 or end < 0:
+              raise SystemExit("unexpected host-linker configuration block")
+          source = source[:start] + "HOST=()" + source[end:]
+          source = source.replace("--release --offline --lib", "--release --lib", 1)
+          path.write_text(source)
+          PY
           SRC="$GITHUB_WORKSPACE" \
           WORK="$RUNNER_TEMP/antt-win-work" \
           OUT="$RUNNER_TEMP/antt-win-out" \
