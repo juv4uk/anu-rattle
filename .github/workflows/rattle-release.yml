@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: LicenseRef-VOLNOSTI
-# Keeps the bootstrapped compiler in a release, with the notices that upstream requires for the executable.
+# Prepares a verified compiler bundle and its required notices for release.
 name: Rattle release
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 env:
@@ -19,7 +19,7 @@ env:
 
 jobs:
   release:
-    name: Collect notices and publish the compiler
+    name: Collect notices and prepare release assets
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -66,21 +66,10 @@ jobs:
           tar -C rattle/build -czf "$RUNNER_TEMP/out/notices.tar.gz" notices
           tar -tzf "$RUNNER_TEMP/out/notices.tar.gz" | wc -l
 
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd "$RUNNER_TEMP/out"
-          cat > "$RUNNER_TEMP/body.md" <<EOF
-          Rattle, Copyright 2026 Anthropic PBC, Apache License 2.0. Source: https://github.com/anthropics/rattle
-
-          Бінарник для x86-64 Linux зібрано з ревізії $REV власним конвеєром цього форка
-          (build workflow commit $BUILD_REV; pinned source $REV; stages 4 and 5 matched byte-for-byte).
-          Сам компілятор формально не перевірений; upstream називає його research preview без аудиту безпеки.
-
-          Ліцензії та notices усього, що входить у бінарник: notices.tar.gz. SHA-256: $SHA256
-          EOF
-          files=(rattle SHA256SUMS notices.tar.gz)
-          if [ -f BUILD-INFO.txt ]; then files+=(BUILD-INFO.txt); fi
-          gh release create "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --target "$REV" --prerelease \
-            --title "Rattle c735baaf8, x86-64 Linux" --notes-file "$RUNNER_TEMP/body.md"
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rattle-release-c735baaf8
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 7
