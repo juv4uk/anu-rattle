@@ -20,7 +20,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: rattle-windows-release
+  group: rattle-windows-release-v2
   cancel-in-progress: false
 
 env:
@@ -34,6 +34,8 @@ jobs:
     name: Reuse Linux bootstrap and prepare Windows inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
     steps:
       - name: Read the completed Stage 1–5 run and download its saved export
         id: source
@@ -78,8 +80,8 @@ jobs:
 
       - name: Use stable Rust and install only the Windows target
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add x86_64-pc-windows-msvc --toolchain stable
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.101.0
 
       - name: Adapt the bridge recipe to the hosted Linux runner and stable Cargo
         shell: bash
@@ -93,7 +95,7 @@ jobs:
           old_toolchain = "TOOLCHAIN=nightly-2026-08-15"
           if source.count(old_toolchain) != 1:
               raise SystemExit("unexpected bridge toolchain declaration")
-          source = source.replace(old_toolchain, "TOOLCHAIN=stable", 1)
+          source = source.replace(old_toolchain, "TOOLCHAIN=1.101.0", 1)
 
           start = source.find("HOST=(-Zhost-config")
           end = source.find("\n\n# 3.", start)
@@ -108,7 +110,7 @@ jobs:
       - name: Build the AnTT Windows bridge with the runner's system linker
         shell: bash
         env:
-          RUSTUP_TOOLCHAIN: stable
+          RUSTUP_TOOLCHAIN: 1.101.0
           SRC: ${{ github.workspace }}/source
           WORK: ${{ runner.temp }}/antt-win-work
           OUT: ${{ runner.temp }}/antt-win-out
@@ -180,8 +182,8 @@ jobs:
               order.append(crate)
 
           visit("compiler/cli/rattle")
-          with open(output, "w", encoding="utf-8", newline="\\n") as target:
-              target.write("\\n".join(order) + "\\n")
+          with open(output, "w", encoding="utf-8", newline="\n") as target:
+              target.write("\n".join(order) + "\n")
           PY
 
           mkdir -p "$RUNNER_TEMP/windows-inputs/bridge"
@@ -308,7 +310,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'rattle-windows-release'
