@@ -5,6 +5,8 @@
 
 #[derive(Clone, Copy)]
 pub struct Options {
+    /// Bytes below the stack pointer reserved for signal handling (zero on Windows).
+    pub red_zone: u32;
     pub simplifies: bool,
     pub unrolls: bool,
     pub vectorizes: bool,
@@ -18,6 +20,7 @@ pub struct Options {
 impl Options {
     pub fn usual() -> Options {
         Options {
+            red_zone: 128,
             simplifies: true,
             unrolls: true,
             vectorizes: true,

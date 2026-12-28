@@ -56,13 +56,13 @@ jobs:
           text = lib.read_text(encoding="utf-8")
           if text.count("mod con;") != 1:
               raise SystemExit("expected exactly one mod con; in antt-refiner/src/lib.rs")
-          lib.write_text(text.replace("mod con;", '#[path = "con_win.rs"]\\nmod con;', 1), encoding="utf-8")
+          lib.write_text(text.replace("mod con;", '#[path = "con_win.rs"]\nmod con;', 1), encoding="utf-8")
           PY
           python3 - <<'PY'
           import os, re
           from pathlib import Path
           root = Path(os.environ["SOURCE_ROOT"])
-          reserved = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?$", re.I)
+          reserved = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.I)
           bad = [str(p.relative_to(root)) for p in root.rglob("*") if reserved.match(p.name)]
           if bad:
               raise SystemExit("Windows-reserved paths remain: " + ", ".join(bad))

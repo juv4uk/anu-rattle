@@ -1,4 +1,4 @@
-name: Rattle Windows release (source bootstrap)
+name: Rattle Windows release (reuse verified Linux compiler)
 on:
   push:
     branches: [main]
@@ -8,7 +8,6 @@ on:
       - "x86-model/**"
       - ".github/workflows/rattle-windows-resume.yml"
       - ".github/workflows/windows-compiler.yml"
-      - ".github/scripts/bootstrap_half.py"
   workflow_dispatch:
 permissions:
   actions: read
@@ -18,40 +17,47 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bootstrap:
-    name: Bootstrap this repository's compiler from its own sources
+    name: Reuse the verified Linux compiler built previously
     runs-on: ubuntu-24.04
-    timeout-minutes: 190
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Require AVX2
-        run: grep -q avx2 /proc/cpuinfo || { echo "::error::AVX2 is required"; exit 1; }
-      - name: Install AnTT's pinned toolchain and Linux target
-        working-directory: antt
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add x86_64-unknown-linux-musl
-      - name: Install a current, checksum-pinned bootstrap compiler
-        id: seed
-        uses: rattle-foundation/setup-rattle@cc31103846592a0e0d3363a02303feeed3b159cc
+      - name: Download the existing full-bootstrap compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          version: "0.1.0-preview.4"
-          sha256: "28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
-          summary: true
-      - name: Place the bootstrap compiler where the source build expects it
+          name: rattle-3d89fced19142afdd6b2d609dcb08519e71b0b5e
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 52257507250
+          path: ${{ runner.temp }}/previous-linux
+      - name: Verify provenance and stage the existing compiler
         shell: bash
         run: |
           set -euo pipefail
-          compiler="$(command -v rattle)"
+          source_dir="$RUNNER_TEMP/previous-linux"
+          compiler="$source_dir/rattle"
           test -x "$compiler"
+          grep -Fx 'repository=juv4uk/anu-rattle' "$source_dir/BUILD-INFO.txt"
+          grep -Fx 'source_commit=3d89fced19142afdd6b2d609dcb08519e71b0b5e' "$source_dir/BUILD-INFO.txt"
+          grep -Fx 'bootstrap=stages-4-and-5-byte-identical' "$source_dir/BUILD-INFO.txt"
+          expected="$(awk 'NR == 1 { print $1 }' "$source_dir/SHA256SUMS")"
+          actual="$(sha256sum "$compiler" | awk '{ print $1 }')"
+          test "$actual" = "$expected"
           mkdir -p rattle/build
           install -m 755 "$compiler" rattle/build/rattle
           rattle/build/rattle --help >/dev/null
-          echo "Bootstrap compiler: $("$compiler" --version 2>&1 | head -n 1)"
-      - name: Run the source bootstrap with the current seed
-        run: python3 -B .github/scripts/bootstrap_half.py given 170 .
-      - name: Publish this repository's compiler
+          {
+            echo "## Reused Linux compiler"
+            echo
+            echo "- Original source commit: 3d89fced19142afdd6b2d609dcb08519e71b0b5e"
+            echo "- Original full bootstrap: run 52257507250"
+            echo "- Original SHA-256: $actual"
+            echo "- Stage 4 = Stage 5: verified in original bootstrap"
+            echo "- Linux compiler was reused; no Linux bootstrap was rerun."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Pass the verified compiler to the Windows build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rattle-${{ github.sha }}
@@ -59,19 +65,6 @@ jobs:
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
-      - name: Summarize the source bootstrap
-        if: always()
-        run: |
-          {
-            echo "## Rattle source bootstrap"
-            echo
-            echo "- Repository commit: $GITHUB_SHA"
-            echo "- Bootstrap release: Rattle 0.1.0-preview.4"
-            echo "- Bootstrap SHA-256: 28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
-            echo "- Method: upstream bootstrap_half.py given"
-            echo "- Output: this repository's rattle/build/rattle"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   windows:
     needs: bootstrap
     uses: ./.github/workflows/windows-compiler.yml
@@ -141,20 +134,22 @@ jobs:
           cp "$RUNNER_TEMP/notices.tar.gz" "$RUNNER_TEMP/release/"
           (cd "$RUNNER_TEMP/release" && sha256sum rattle rattle-win-x64.zip > SHA256SUMS)
           {
-            echo "source_commit=$GITHUB_SHA"
-            echo "bootstrap_release=Rattle 0.1.0-preview.4"
-            echo "bootstrap_sha256=28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
+            echo "windows_source_commit=$GITHUB_SHA"
+            echo "linux_compiler_source_commit=3d89fced19142afdd6b2d609dcb08519e71b0b5e"
+            echo "linux_compiler_sha256=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
+            echo "linux_compiler_bootstrap=stages-4-and-5-byte-identical"
+            echo "linux_compiler_reused=true"
             echo "rust_toolchain=$(cd antt && rustc --version)"
             echo "windows_tests=Linux-reference+planted-failures+self-build-twice"
             echo "windows_target=x86_64-pc-windows-msvc"
             echo "linux_target=x86_64-unknown-linux-musl"
           } > "$RUNNER_TEMP/release/BUILD-INFO.txt"
           {
-            echo "Draft release for source commit $GITHUB_SHA."
+            echo "Draft release for Windows source commit $GITHUB_SHA."
             echo
-            echo "Contains Linux x86-64 and native Windows x86-64 compilers built from this repository's sources."
+            echo "Contains the previously verified Linux x86-64 compiler (source commit 3d89fced19142afdd6b2d609dcb08519e71b0b5e) and the Windows x86-64 compiler built from the current source commit."
             echo
-            echo "The Windows DLL is built from this repository's AnTT source tree; rattle.exe is compiled from this repository's Rattle sources."
+            echo "The Linux compiler is reused from the recorded full bootstrap; the Windows DLL and rattle.exe are built from the current source tree."
             echo
             echo "Windows validation compared outputs against Linux, detected planted failures, and completed two byte-identical self-builds."
             echo
