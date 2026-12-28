@@ -39,8 +39,9 @@ jobs:
         run: |
           set -euo pipefail
           payload="$RUNNER_TEMP/windows-host-source"
-          mkdir -p "$payload/antt" "$payload/rattle/bootstrap/image" "$payload/rattle/compiler"
-          cp -aL antt/crates antt/kernels antt/tools/agda2antt "$payload/antt/"
+          mkdir -p "$payload/antt/crates" "$payload/antt/kernels" "$payload/antt/tools" "$payload/rattle/bootstrap/image" "$payload/rattle/compiler"
+          cp -aL antt/crates antt/kernels "$payload/antt/"
+          cp -aL antt/tools/agda2antt "$payload/antt/tools/"
           cp -aL antt/Cargo.toml antt/Cargo.lock antt/rust-toolchain.toml "$payload/antt/"
           if [ -f antt/rustfmt.toml ]; then cp -aL antt/rustfmt.toml "$payload/antt/"; fi
           cp -aL rattle/bootstrap/image/windows "$payload/rattle/bootstrap/image/"
