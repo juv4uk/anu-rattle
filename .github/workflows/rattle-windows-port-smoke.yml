@@ -52,3 +52,4 @@ jobs:
             if ($code -ne $case.exit -or $got -ne $case.out) { throw "$($case.src): exit $code, stdout '$got'" }
             Write-Host "$($case.src): exit $code, expected stdout and status"
           }
+          exit 0
