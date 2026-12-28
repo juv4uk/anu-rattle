@@ -23,6 +23,7 @@ jobs:
       - name: Check the compiler and CPU
         run: |
           set -euo pipefail
+          chmod 755 rattle/build/rattle
           test -x rattle/build/rattle
           grep -q avx2 /proc/cpuinfo || { echo "::error::AVX2 is required"; exit 1; }
       - name: Write the shims
@@ -120,6 +121,8 @@ jobs:
         with:
           name: rattle-${{ github.sha }}
           path: rattle/build
+      - name: Restore the downloaded compiler's executable permission
+        run: chmod 755 rattle/build/rattle
       - name: Install the exact toolchain pinned by AnTT
         working-directory: antt
         run: |
