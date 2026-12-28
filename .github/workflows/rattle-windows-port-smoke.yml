@@ -1,0 +1,54 @@
+name: Rattle Windows port smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/rattle-windows-port-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Pinned Rattle-Wins-11 release on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download and verify the pinned release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/dreman1166-maker/Rattle-Wins-11/releases/download/v0.1.0-win'
+          $dir = Join-Path $env:RUNNER_TEMP 'rattle-windows-release'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "$dir/SHA256SUMS.txt"
+          Invoke-WebRequest "$base/rattle-win-x64.zip" -OutFile "$dir/rattle-win-x64.zip"
+          $checks = @(Get-Content "$dir/SHA256SUMS.txt" | Where-Object { $_ -match '^[0-9a-f]{64}  rattle-win-x64\.zip$' })
+          if ($checks.Count -ne 1) { throw 'SHA256SUMS.txt must name rattle-win-x64.zip exactly once' }
+          $expected = $checks[0].Substring(0, 64)
+          $actual = (Get-FileHash "$dir/rattle-win-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "release checksum mismatch: $actual" }
+          $extract = Join-Path $env:RUNNER_TEMP 'rattle-windows-extracted'
+          Expand-Archive "$dir/rattle-win-x64.zip" -DestinationPath $extract
+          $pkg = Join-Path $extract 'rattle-win'
+          if (-not (Test-Path -LiteralPath "$pkg/bin/rattle.exe")) { throw 'package is missing bin/rattle.exe' }
+          if (-not (Select-String -LiteralPath "$pkg/NOTICE" -SimpleMatch 'Sujay Jayakar' -Quiet)) { throw 'packaged NOTICE lacks attribution' }
+          Write-Host "Verified Rattle-Wins-11 v0.1.0-win SHA-256 $actual"
+          & "$pkg/bin/rattle.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "rattle.exe --help failed: $LASTEXITCODE" }
+          $cases = @(
+            @{ src = 'examples/hello.rt'; args = @('--portable'); out = "hello`n"; exit = 0 },
+            @{ src = 'examples/fib.rt'; args = @(); out = ''; exit = 55 }
+          )
+          foreach ($case in $cases) {
+            $built = & "$pkg/bin/rattle-run.cmd" @($case.args) --build-only (Join-Path $pkg $case.src) 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "$($case.src) does not build: $built" }
+            $exe = ($built | Select-Object -Last 1).ToString().Trim()
+            if (-not (Test-Path -LiteralPath $exe)) { throw "build output is not an executable path: $exe" }
+            $got = (& $exe | Out-String) -replace "`r`n", "`n"
+            $code = $LASTEXITCODE
+            if ($code -ne $case.exit -or $got -ne $case.out) { throw "$($case.src): exit $code, stdout '$got'" }
+            Write-Host "$($case.src): exit $code, expected stdout and status"
+          }
