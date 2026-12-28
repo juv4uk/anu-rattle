@@ -232,7 +232,10 @@ impl Region {
                 }
             }
             #[cfg(windows)]
-            windows::commit(self.start.as_ptr().add(have).cast(), want - have)?;
+            // SAFETY: `have <= want <= self.len`, so this offset remains within the
+            // reservation owned by this Region.
+            let commit_start = unsafe { self.start.as_ptr().add(have) };
+            windows::commit(commit_start.cast(), want - have)?;
         }
         self.writable.store(want, Ordering::Relaxed);
         Ok(())
