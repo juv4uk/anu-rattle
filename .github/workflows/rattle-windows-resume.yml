@@ -1,4 +1,4 @@
-name: Rattle Windows release (reuse verified Linux compiler)
+name: Rattle Windows release (from the verified Linux compiler)
 on:
   push:
     branches: [main]
@@ -17,14 +17,23 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bootstrap:
-    name: Reuse the verified Linux compiler built previously
+    name: Build this tree's Linux compiler with the verified previous one
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # The library files carry the compiler's source hash, so the Windows build needs a Linux
+      # compiler of the same tree. It is rebuilt only when these sources change.
+      - name: Reuse the compiler of exactly these sources, if already built
+        id: same
+        uses: actions/cache@v4
+        with:
+          path: rattle/build/rattle
+          key: rattle-linux-${{ hashFiles('rattle/**', 'antt/**', 'x86-model/**') }}
       - name: Download the existing full-bootstrap compiler
+        if: steps.same.outputs.cache-hit != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: rattle-3d89fced19142afdd6b2d609dcb08519e71b0b5e
@@ -32,7 +41,8 @@ jobs:
           repository: ${{ github.repository }}
           run-id: 52257507250
           path: ${{ runner.temp }}/previous-linux
-      - name: Verify provenance and stage the existing compiler
+      - name: Verify provenance of the previous compiler
+        if: steps.same.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -46,53 +56,25 @@ jobs:
           expected="$(awk 'NR == 1 { print $1 }' "$source_dir/SHA256SUMS")"
           actual="$(sha256sum "$compiler" | awk '{ print $1 }')"
           test "$actual" = "$expected"
-          mkdir -p rattle/build
-          install -m 755 "$compiler" rattle/build/rattle
-          {
-            echo "## Reused Linux compiler"
-            echo
-            echo "- Original source commit: 3d89fced19142afdd6b2d609dcb08519e71b0b5e"
-            echo "- Original full bootstrap: run 52257507250"
-            echo "- Original SHA-256: $actual"
-            echo "- Stage 4 = Stage 5: verified in original bootstrap"
-            echo "- Linux compiler was reused; no Linux bootstrap was rerun."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Preserve the verified Linux compiler as a separate release asset
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: rattle-linux-reused-${{ github.sha }}
-          path: ${{ runner.temp }}/previous-linux/rattle
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 0
-      - name: Install a Windows-capable Rattle build driver
-        uses: rattle-foundation/setup-rattle@cc31103846592a0e0d3363a02303feeed3b159cc
-        with:
-          version: "0.1.0-preview.4"
-          sha256: "28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
-          summary: true
-      - name: Stage the Windows-capable build driver
-        shell: bash
+      - name: Make room on the runner
+        if: steps.same.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust target
+        if: steps.same.outputs.cache-hit != 'true'
+        working-directory: antt
         run: |
-          set -euo pipefail
-          driver="$(command -v rattle)"
-          test -x "$driver"
-          mkdir -p rattle/build
-          install -m 755 "$driver" rattle/build/rattle
-          {
-            echo "## Windows build driver"
-            echo
-            echo "- Rattle Foundation: 0.1.0-preview.4"
-            echo "- SHA-256: 28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
-            echo "- Purpose: compile the current Windows target; not a replacement for the recorded full Linux bootstrap."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Pass the Windows-capable build driver to the Windows jobs
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build this tree's compiler (stages 1-5, the last two byte-identical)
+        if: steps.same.outputs.cache-hit != 'true'
+        run: bash rattle/bootstrap.sh "$RUNNER_TEMP/previous-linux/rattle"
+      - name: Pass the compiler to the Windows jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rattle-${{ github.sha }}
           path: rattle/build/rattle
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 30
           compression-level: 0
   windows:
     needs: bootstrap
@@ -117,7 +99,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: rattle-linux-reused-${{ github.sha }}
+          name: rattle-${{ github.sha }}
           path: linux
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -164,13 +146,10 @@ jobs:
           (cd "$RUNNER_TEMP/release" && sha256sum rattle rattle-win-x64.zip > SHA256SUMS)
           {
             echo "windows_source_commit=$GITHUB_SHA"
-            echo "linux_compiler_source_commit=3d89fced19142afdd6b2d609dcb08519e71b0b5e"
-            echo "linux_compiler_sha256=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
+            echo "linux_compiler_source_commit=$GITHUB_SHA"
+            echo "linux_compiler_sha256=$(sha256sum linux/rattle | cut -d' ' -f1)"
+            echo "linux_compiler_built_by=compiler of commit 3d89fced19142afdd6b2d609dcb08519e71b0b5e (run 52257507250)"
             echo "linux_compiler_bootstrap=stages-4-and-5-byte-identical"
-            echo "linux_compiler_reused=true"
-            echo "windows_build_driver=Rattle Foundation 0.1.0-preview.4"
-            echo "windows_build_driver_sha256=28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8"
-            echo "windows_build_driver_is_not_release_linux_binary=true"
             echo "rust_toolchain=$(cd antt && rustc --version)"
             echo "windows_tests=Linux-reference+planted-failures+self-build-twice"
             echo "windows_target=x86_64-pc-windows-msvc"
@@ -179,11 +158,9 @@ jobs:
           {
             echo "Draft release for Windows source commit $GITHUB_SHA."
             echo
-            echo "Contains the previously verified Linux x86-64 compiler (source commit 3d89fced19142afdd6b2d609dcb08519e71b0b5e) and the Windows x86-64 compiler built from the current source commit."
+            echo "Linux and Windows x86-64 compilers, both built from this commit."
             echo
-            echo "The Linux compiler is reused from the recorded full bootstrap at commit 3d89fced19142afdd6b2d609dcb08519e71b0b5e."
-            echo
-            echo "The current Windows target is built from this release's source tree using the checksum-pinned Rattle Foundation 0.1.0-preview.4 build driver. The old Linux release compiler is not used as the Windows target driver because it predates --target support."
+            echo "The Linux compiler was built by the compiler of commit 3d89fced19142afdd6b2d609dcb08519e71b0b5e; stages 4 and 5 are byte-identical. No theorem covers it."
             echo
             echo "Windows validation compared outputs against Linux, detected planted failures, and completed two byte-identical self-builds."
             echo
