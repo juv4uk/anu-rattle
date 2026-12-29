@@ -8,6 +8,7 @@ on:
       - "x86-model/**"
       - ".github/workflows/rattle-windows-resume.yml"
       - ".github/workflows/windows-compiler.yml"
+      - ".github/workflows/rattle-windows-verify.yml"
   workflow_dispatch:
 permissions:
   actions: read
