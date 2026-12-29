@@ -17,7 +17,10 @@ pub use antt_formats::archive::listed;
 use antt_formats::archive::{AGAIN, places, summed};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt as _;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +43,23 @@ enum Lies {
     In(std::fs::File, Mutex<(u64, std::time::SystemTime)>),
 }
 
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, to: &mut [u8], at: u64) -> std::io::Result<()> {
+    file.read_exact_at(to, at)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &std::fs::File, mut to: &mut [u8], mut at: u64) -> std::io::Result<()> {
+    while !to.is_empty() {
+        let read = file.seek_read(to, at)?;
+        if read == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        at = at.checked_add(read as u64).ok_or(std::io::ErrorKind::InvalidInput)?;
+        to = &mut to[read..];
+    }
+    Ok(())
+}
 fn length_and_time(file: &std::fs::File) -> std::io::Result<(u64, std::time::SystemTime)> {
     let it = file.metadata()?;
     Ok((it.len(), it.modified()?))
@@ -111,8 +131,8 @@ impl Interface {
         let anew = || Err(std::io::Error::other("the interface was written anew"));
         loop {
             let (mut sum, was) = ([0; 32], *then.lock().expect("no panic"));
-            file.read_exact_at(to, at as u64)?;
-            file.read_exact_at(&mut sum, was.0 - 32)?;
+            read_exact_at(file, to, at as u64)?;
+            read_exact_at(file, &mut sum, was.0 - 32)?;
             let now = length_and_time(file)?;
             if sum != self.sum || now == was {
                 return if sum == self.sum { Ok(()) } else { anew() };
@@ -121,7 +141,7 @@ impl Interface {
             let mut then = then.lock().expect("no panic");
             if *then != now {
                 let mut all = vec![0; was.0 as usize];
-                file.read_exact_at(&mut all, 0)?;
+                read_exact_at(file, &mut all, 0)?;
                 let same = all.ends_with(&self.sum) && summed(&all).is_ok();
                 if !same || (now.0, length_and_time(file)?) != (was.0, now) {
                     return anew();
@@ -387,7 +407,7 @@ pub(crate) fn sums<'b>(
 pub(crate) fn still_has(at: &Path, sum: &str) -> bool {
     let last = |file: std::fs::File| {
         let (mut it, length) = ([0; 32], file.metadata()?.len());
-        (file.read_exact_at(&mut it, length.saturating_sub(32))).map(|()| it)
+        (read_exact_at(&file, &mut it, length.saturating_sub(32))).map(|()| it)
     };
     at.is_file() && (std::fs::File::open(at).and_then(last)).is_ok_and(|it| last_of(&it) == sum)
 }
