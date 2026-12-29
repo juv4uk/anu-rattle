@@ -92,7 +92,15 @@ jobs:
         with:
           name: rattle-windows-host-source-${{ github.sha }}
           path: source
+      # The same shims and sources give the same DLL: take it instead of building it again.
+      - name: Reuse the DLL of exactly these sources, if already built
+        id: same
+        uses: actions/cache@v4
+        with:
+          path: source/rattle/build/windows-host/rattle_host.dll
+          key: rattle-host-dll-${{ hashFiles('shims/**', 'source/**') }}
       - name: Build and test the DLL with the pinned toolchain
+        if: steps.same.outputs.cache-hit != 'true'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -130,6 +138,12 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
+      - name: Keep AnTT's build between runs
+        uses: actions/cache@v4
+        with:
+          path: rattle/build/cargo
+          key: antt-linux-${{ hashFiles('antt/**') }}
+          restore-keys: antt-linux-
       - name: Build AnTT and regenerate this source tree's compiler inputs
         working-directory: rattle
         run: |
@@ -143,6 +157,14 @@ jobs:
           path: dll
       - name: Build this repository's native Windows compiler
         run: bash rattle/bootstrap/windows.sh "$PWD/dll/rattle_host.dll"
+      - name: Keep what was built, when the step above fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rattle-windows-partial-${{ github.sha }}
+          path: rattle/build/windows
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Write Linux reference outputs
         run: bash rattle/tests/windows/compiler/reference.sh "$RUNNER_TEMP/out/reference"
       - name: Keep compiler, reference and self-build inputs
